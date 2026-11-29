@@ -11,11 +11,6 @@ from powerflow import core, report
 
 
 @pytest.fixture(scope="module")
-def data():
-    return pf.load_input()
-
-
-@pytest.fixture(scope="module")
 def newton_result(data):
     return pf.solve(data, "newton", tol=1e-9)
 

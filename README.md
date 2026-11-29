@@ -88,7 +88,8 @@ U, converged, iterations, history = core.newton(Y, S, U0, pv, pq, tol=0.001)
 ```python
 import powerflow as pf
 
-data = pf.load_input()                 # input/scheme.py → словарь
+from input.scheme import LINES, U_NOM, ...  # переменные схемы
+data = {"U_NOM": U_NOM, "LINES": LINES, ...}  # словарь для расчёта (см. lab01/main.py)
 model = pf.build_model(data)           # model["Y"], model["S"], model["U0"], model["pv"], model["pq"]
 result = pf.solve(data, "newton")      # расчёт с учётом пределов Q генераторов
 print(pf.report.node_table(result))    # U, δ, генерация, нагрузка, БСК

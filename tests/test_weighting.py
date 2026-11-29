@@ -7,11 +7,6 @@ import powerflow as pf
 from powerflow import weighting
 
 
-@pytest.fixture(scope="module")
-def data():
-    return pf.load_input()
-
-
 def test_sections(data):
     model = pf.build_model(data)
     assert weighting.section_split(model, {"name": "КС", "links": [(6, 3), (6, 8)]}) == (

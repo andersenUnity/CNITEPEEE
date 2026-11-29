@@ -388,7 +388,7 @@ J_z = J · D,   D = diag(1, …, 1, U_ном,1, …, U_ном,m),   Δx = D · �
 import powerflow as pf
 from powerflow import weighting
 
-data = pf.load_input()                     # input/scheme.py
+data = {"U_NOM": U_NOM, "LINES": LINES, ...}  # переменные из input/scheme.py (см. lab01/main.py)
 model = pf.build_model(data)               # Y, S(U), U0, pv, pq
 
 result = pf.run_method(model, "newton")    # ε = 0,001 МВА по умолчанию

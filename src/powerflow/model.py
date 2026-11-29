@@ -2,7 +2,7 @@
 
 Всё — функции и словари, без классов:
 
-    data  = load_input("input/scheme.py")     # словарь с данными схемы
+    data  = {"U_NOM": U_NOM, "LINES": LINES, ...}  # переменные из input/scheme.py
     model = build_model(data, verbose=True)   # Y, S(U), U0, pv, pq … (печать шагов)
     result = solve(data, "newton")            # расчёт с учётом пределов Q генераторов
 
@@ -21,8 +21,6 @@ result — словарь: model, U, converged, iterations, history, method, q_l
 from __future__ import annotations
 
 import copy
-import runpy
-from pathlib import Path
 
 import numpy as np
 
@@ -30,33 +28,15 @@ from . import core
 
 MICRO = 1e-6            # мкСм → См
 SQRT3 = np.sqrt(3)
-ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_INPUT = ROOT / "input" / "scheme.py"
 
 METHOD_NAMES = {"newton": "Метод Ньютона", "gradient": "Градиентный метод",
                 "levenberg_marquardt": "Метод Левенберга–Марквардта"}
 
-_REQUIRED = ("U_NOM", "BASE_NODE", "U_BASE", "LINES")
 
 
 # ---------------------------------------------------------------------------
 # Исходные данные
 # ---------------------------------------------------------------------------
-
-
-def load_input(path: str | Path = DEFAULT_INPUT) -> dict:
-    """Прочитать файл исходных данных (Python-файл с переменными) в словарь."""
-    namespace = runpy.run_path(str(path))
-    data = {key: value for key, value in namespace.items() if key.isupper()}
-    missing = [key for key in _REQUIRED if key not in data]
-    if missing:
-        raise ValueError(f"{Path(path).name}: нет данных {missing}")
-    data.setdefault("DELTA_BASE", 0.0)
-    for key in ("GENERATORS", "LOADS", "SHUNTS"):
-        data.setdefault(key, {})
-    data.setdefault("TRANSFORMERS", [])
-    data.setdefault("LOAD_CHARACTERISTICS", {0: ((1.0, 0.0, 0.0), (1.0, 0.0, 0.0))})
-    return data
 
 
 def _branch_list(data: dict) -> list[dict]:

@@ -19,12 +19,24 @@ matplotlib.use("Agg")
 import pandas as pd
 
 import powerflow as pf
+from input.scheme import (
+    BASE_NODE,
+    DELTA_BASE,
+    GENERATORS,
+    LINES,
+    LOAD_CHARACTERISTICS,
+    LOADS,
+    RASTR,
+    SHUNTS,
+    TRANSFORMERS,
+    U_BASE,
+    U_NOM,
+)
 from powerflow import weighting
 from powerflow.plotting import plot_region
 
 HERE = Path(__file__).parent
 RESULTS_DIR = HERE / "results"
-INPUT_FILE = HERE.parent / "input" / "scheme.py"
 RESULTS_DIR.mkdir(exist_ok=True)
 pd.set_option("display.precision", 2)
 pd.set_option("display.width", 200)
@@ -63,7 +75,12 @@ RASTR_LIMITS = {
     # "ВИР-1": (P_КС1, P_КС2),
 }
 
-data = pf.load_input(INPUT_FILE)
+# Исходные данные (input/scheme.py) — одним словарем для расчёта
+data = {
+    "U_NOM": U_NOM, "BASE_NODE": BASE_NODE, "U_BASE": U_BASE, "DELTA_BASE": DELTA_BASE,
+    "GENERATORS": GENERATORS, "LOADS": LOADS, "LOAD_CHARACTERISTICS": LOAD_CHARACTERISTICS,
+    "SHUNTS": SHUNTS, "LINES": LINES, "TRANSFORMERS": TRANSFORMERS, "RASTR": RASTR,
+}
 model = pf.build_model(data)
 
 print("Контролируемые сечения:")

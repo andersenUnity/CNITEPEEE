@@ -17,11 +17,23 @@ import numpy as np
 import pandas as pd
 
 import powerflow as pf
+from input.scheme import (
+    BASE_NODE,
+    DELTA_BASE,
+    GENERATORS,
+    LINES,
+    LOAD_CHARACTERISTICS,
+    LOADS,
+    RASTR,
+    SHUNTS,
+    TRANSFORMERS,
+    U_BASE,
+    U_NOM,
+)
 from powerflow import report
 
 HERE = Path(__file__).parent
 RESULTS_DIR = HERE / "results"
-INPUT_FILE = HERE.parent / "input" / "scheme.py"
 TOL = 0.001        # точность ε: max|f_i| < ε, МВА (f — вектор невязок)
 
 pd.set_option("display.float_format", lambda value: f"{value:.4f}")
@@ -36,8 +48,13 @@ def header(title: str) -> None:
 
 
 # --- 1. Исходные данные ------------------------------------------------------
-data = pf.load_input(INPUT_FILE)
-header(f"1. Исходные данные ({INPUT_FILE.relative_to(HERE.parent)})")
+# Исходные данные (input/scheme.py) — одним словарем для расчёта
+data = {
+    "U_NOM": U_NOM, "BASE_NODE": BASE_NODE, "U_BASE": U_BASE, "DELTA_BASE": DELTA_BASE,
+    "GENERATORS": GENERATORS, "LOADS": LOADS, "LOAD_CHARACTERISTICS": LOAD_CHARACTERISTICS,
+    "SHUNTS": SHUNTS, "LINES": LINES, "TRANSFORMERS": TRANSFORMERS, "RASTR": RASTR,
+}
+header("1. Исходные данные (input/scheme.py)")
 print(f"Узлы: {list(data['U_NOM'])}; базисный — {data['BASE_NODE']} "
       f"({data['U_BASE']} кВ, {data['DELTA_BASE']}°)")
 print(f"Генераторы (PV): {data['GENERATORS']}")
@@ -114,7 +131,7 @@ excel_sheets = {
     "Баланс": balance, "Таблица 1": table1,
     "Итерации": pd.DataFrame({label: pd.Series(r["history"]) for label, r in results.items()}),
 }
-if "RASTR" in data:
+if data["RASTR"]:
     header("8. Разности «расчёт − RastrWin3» по элементам сети")
     deviations = report.deviations(results)
     deviations_percent = report.deviations(results, relative=True)
