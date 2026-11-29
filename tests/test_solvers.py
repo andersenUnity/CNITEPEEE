@@ -67,7 +67,35 @@ def test_pv_node():
     ref = pf.newton(net, tol=1e-9)
     assert ref.converged
     assert np.isclose(abs(ref.U[1]), 112.0)
-    for name in ("gauss_seidel", "inverse_matrix", "gauss"):
+    for name in ("gauss_seidel", "inverse_matrix", "gauss", "gradient", "levenberg_marquardt"):
         res = pf.METHODS[name](net, tol=1e-8)
         assert res.converged, name
         assert np.allclose(res.U, ref.U, atol=1e-4), name
+
+
+def test_gradient_slower_than_newton(net):
+    """Градиентный метод сходится линейно — итераций намного больше."""
+    assert pf.gradient(net).iterations > 10 * pf.newton(net).iterations
+
+
+def test_levenberg_marquardt_from_bad_start(net):
+    """Л–М сходится и из плохого начального приближения (U = 0.7·Uном).
+    Напряжение базисно-балансирующего узла не меняется — оно задано."""
+    U0 = net.U0.copy()
+    U0[net.pq] *= 0.7
+    res = pf.levenberg_marquardt(net, U0=U0, tol=1e-8)
+    assert res.converged
+    assert np.allclose(res.U, pf.newton(net, tol=1e-9).U, atol=1e-4)
+
+
+def test_infeasible_mode(net):
+    """Режим не существует (перегрузка трансформатора): Ньютон расходится,
+    градиентный и Л–М сходятся к одному минимуму Φ > 0."""
+    nodes = net.nodes.reset_index(drop=True)
+    nodes[["pn", "qn"]] *= 3
+    heavy = pf.build_network(nodes, net.branches)
+    assert not pf.newton(heavy).converged
+    gr, lm = pf.gradient(heavy), pf.levenberg_marquardt(heavy)
+    assert not gr.converged and not lm.converged
+    assert gr.history[-1] > 1 and lm.history[-1] > 1
+    assert np.allclose(gr.U, lm.U, atol=0.1)

@@ -184,48 +184,172 @@ def inverse_matrix(net: Network, tol: float = 1e-4, max_iter: int = 1000,
     return PowerFlowResult(net, U, False, max_iter, "Метод обратной матрицы", history)
 
 
-def newton(net: Network, tol: float = 1e-4, max_iter: int = 50,
-           U0: np.ndarray | None = None) -> PowerFlowResult:
-    """Метод Ньютона–Рафсона в полярных координатах.
+# ---------------------------------------------------------------------------
+# Методы, основанные на минимизации небалансов мощности
+# (Ньютон, градиентный, Левенберг–Марквардт)
+#
+# Вектор неизвестных x = [δ_i (i ∈ pv, pq);  U_i (i ∈ pq)]
+# Вектор небалансов  w(x) = [P_i(x) − P_i зад (i ∈ pv, pq);  Q_i(x) − Q_i зад (i ∈ pq)]
+# Матрица Якоби      J = ∂w/∂x
+# Целевая функция    Φ(x) = ½·Σ w_i² = ½·wᵀw
+# ---------------------------------------------------------------------------
 
-    Неизвестные: углы δ всех небалансирующих узлов и модули U нагрузочных.
-    Критерий окончания: максимальный небаланс P, Q < tol, МВА.
-    """
-    _check(net, "newton")
-    Y = net.Y
-    U = (net.U0 if U0 is None else U0).astype(complex).copy()
-    pq, pvpq = net.pq, np.concatenate([net.pv, net.pq])
-    n1 = len(pvpq)
-    Va, Vm = np.angle(U), np.abs(U)
-    history = []
 
-    def mismatch(U):
-        dS = U * np.conj(Y @ U) - net.S
-        return np.concatenate([dS[pvpq].real, dS[pq].imag])
+class _PolarState:
+    """Неизвестные режима в полярных координатах и связанные с ними величины."""
 
-    F = mismatch(U)
-    for k in range(0, max_iter + 1):
-        err = np.max(np.abs(F), initial=0.0)
-        history.append(err)
-        if err < tol:
-            return PowerFlowResult(net, U, True, k, "Метод Ньютона", history)
-        if k == max_iter:
-            break
-        # Матрица Якоби: производные S по углам и модулям напряжений
+    def __init__(self, net: Network, U0: np.ndarray | None):
+        self.net = net
+        self.pq = net.pq
+        self.pvpq = np.concatenate([net.pv, net.pq])
+        self.n1 = len(self.pvpq)
+        U = (net.U0 if U0 is None else U0).astype(complex)
+        self.Va, self.Vm = np.angle(U), np.abs(U)
+        # Номинальные напряжения — для перехода к относительным единицам U/Uном
+        self.unom = net.nodes["unom"].to_numpy(dtype=float)[self.pq]
+
+    @property
+    def U(self) -> np.ndarray:
+        return self.Vm * np.exp(1j * self.Va)
+
+    def apply(self, dx: np.ndarray) -> None:
+        """x ← x + Δx (Δx: поправки углов, рад, и модулей напряжений, кВ)."""
+        self.Va[self.pvpq] += dx[:self.n1]
+        self.Vm[self.pq] += dx[self.n1:]
+
+    def mismatch(self, U: np.ndarray | None = None) -> np.ndarray:
+        """Вектор небалансов w = S_расч − S_зад, МВт / Мвар."""
+        U = self.U if U is None else U
+        dS = U * np.conj(self.net.Y @ U) - self.net.S
+        return np.concatenate([dS[self.pvpq].real, dS[self.pq].imag])
+
+    def jacobian(self) -> np.ndarray:
+        """Матрица Якоби J = ∂w/∂x:
+
+            | ∂P/∂δ  ∂P/∂U |
+            | ∂Q/∂δ  ∂Q/∂U |
+        """
+        Y, U = self.net.Y, self.U
         I = Y @ U
-        dU_norm = U / np.abs(U)
-        dS_dVm = np.diag(U) @ np.conj(Y * dU_norm) + np.diag(np.conj(I) * dU_norm)
+        U_dir = U / np.abs(U)
+        dS_dVm = np.diag(U) @ np.conj(Y * U_dir) + np.diag(np.conj(I) * U_dir)
         dS_dVa = 1j * np.diag(U) @ np.conj(np.diag(I) - Y * U)
-        J = np.block([
+        pvpq, pq = self.pvpq, self.pq
+        return np.block([
             [dS_dVa[np.ix_(pvpq, pvpq)].real, dS_dVm[np.ix_(pvpq, pq)].real],
             [dS_dVa[np.ix_(pq, pvpq)].imag, dS_dVm[np.ix_(pq, pq)].imag],
         ])
-        dx = np.linalg.solve(J, -F)
-        Va[pvpq] += dx[:n1]
-        Vm[pq] += dx[n1:]
-        U = Vm * np.exp(1j * Va)
-        F = mismatch(U)
-    return PowerFlowResult(net, U, False, max_iter, "Метод Ньютона", history)
+
+    def scale(self) -> np.ndarray:
+        """Масштабы неизвестных: 1 для углов (рад), Uном для модулей (кВ).
+        Переход к z = x / scale делает переменные соизмеримыми (о.е.)."""
+        return np.concatenate([np.ones(self.n1), self.unom])
+
+
+def newton(net: Network, tol: float = 1e-4, max_iter: int = 50,
+           U0: np.ndarray | None = None) -> PowerFlowResult:
+    """Метод Ньютона–Рафсона (полярные координаты).
+
+    На каждой итерации нелинейные уравнения небалансов линеаризуются
+    в текущей точке и решается линейная система
+
+        J(x_k) · Δx = −w(x_k),     x_{k+1} = x_k + Δx.
+
+    Критерий окончания: max|w| < tol, МВА. Подробно — docs/methods.md.
+    """
+    st = _PolarState(net, U0)
+    history = []
+    w = st.mismatch()
+    for k in range(max_iter + 1):
+        err = np.max(np.abs(w), initial=0.0)
+        history.append(err)
+        if err < tol:
+            return PowerFlowResult(net, st.U, True, k, "Метод Ньютона", history)
+        if k == max_iter or not err < 1e10:   # процесс расходится
+            break
+        dx = np.linalg.solve(st.jacobian(), -w)
+        st.apply(dx)
+        w = st.mismatch()
+    return PowerFlowResult(net, st.U, False, k, "Метод Ньютона", history)
+
+
+def gradient(net: Network, tol: float = 1e-4, max_iter: int = 20000,
+             U0: np.ndarray | None = None) -> PowerFlowResult:
+    """Градиентный метод (метод наискорейшего спуска, движение по антиградиенту).
+
+    Режим ищется как минимум функции Φ(x) = ½·wᵀw. Её градиент
+    g = ∇Φ = Jᵀ·w. Шаг делается в сторону антиградиента:
+
+        x_{k+1} = x_k − h_k · g_k,
+        h_k = (gᵀg) / ((J·g)ᵀ(J·g))   — оптимальный шаг (наискорейший спуск).
+
+    Расчёт ведётся в относительных переменных (δ, U/Uном), иначе
+    производные по углам и по модулям отличаются на порядки и метод
+    почти не движется. Сходится медленно (линейно), зато не требует
+    решения системы линейных уравнений.
+    """
+    st = _PolarState(net, U0)
+    D = st.scale()
+    history = []
+    w = st.mismatch()
+    for k in range(max_iter + 1):
+        err = np.max(np.abs(w), initial=0.0)
+        history.append(err)
+        if err < tol:
+            return PowerFlowResult(net, st.U, True, k, "Градиентный метод", history)
+        if k == max_iter:
+            break
+        Jz = st.jacobian() * D          # якобиан по относительным переменным z
+        g = Jz.T @ w                    # градиент Φ
+        Jg = Jz @ g
+        h = (g @ g) / (Jg @ Jg)         # оптимальная длина шага
+        st.apply(-h * g * D)            # шаг по антиградиенту, обратно в кВ
+        w = st.mismatch()
+    return PowerFlowResult(net, st.U, False, max_iter, "Градиентный метод", history)
+
+
+def levenberg_marquardt(net: Network, tol: float = 1e-4, max_iter: int = 100,
+                        U0: np.ndarray | None = None, lam: float = 1e-3,
+                        nu: float = 10.0) -> PowerFlowResult:
+    """Метод Левенберга–Марквардта.
+
+    Шаг находится из системы
+
+        (JᵀJ + λ·diag(JᵀJ)) · Δx = −Jᵀw.
+
+    При малом λ это шаг метода Ньютона (Гаусса–Ньютона), при большом —
+    короткий шаг по антиградиенту. Если Φ уменьшилась — шаг принимается,
+    λ уменьшается в ν раз; иначе шаг отбрасывается, λ увеличивается в ν раз.
+    """
+    st = _PolarState(net, U0)
+    history = []
+    w = st.mismatch()
+    phi = 0.5 * w @ w
+    for k in range(max_iter + 1):
+        err = np.max(np.abs(w), initial=0.0)
+        history.append(err)
+        if err < tol:
+            return PowerFlowResult(net, st.U, True, k, "Метод Левенберга–Марквардта", history)
+        if k == max_iter:
+            break
+        J = st.jacobian()
+        A, g = J.T @ J, J.T @ w
+        dA = np.diag(np.diag(A))
+        for _ in range(50):             # подбор λ, пока Φ не уменьшится
+            dx = np.linalg.solve(A + lam * dA, -g)
+            Va, Vm = st.Va.copy(), st.Vm.copy()
+            st.apply(dx)
+            w_new = st.mismatch()
+            phi_new = 0.5 * w_new @ w_new
+            if phi_new < phi:
+                lam /= nu
+                w, phi = w_new, phi_new
+                break
+            st.Va, st.Vm = Va, Vm       # откат шага
+            lam *= nu
+        else:
+            break                        # не удалось уменьшить Φ
+    return PowerFlowResult(net, st.U, False, k, "Метод Левенберга–Марквардта", history)
 
 
 METHODS = {
@@ -233,4 +357,6 @@ METHODS = {
     "gauss_seidel": gauss_seidel,
     "inverse_matrix": inverse_matrix,
     "newton": newton,
+    "gradient": gradient,
+    "levenberg_marquardt": levenberg_marquardt,
 }

@@ -60,7 +60,7 @@ for res in results:
     print(res)
 print()
 
-best = results[-1]  # метод Ньютона
+best = pf.newton(net)
 print("Напряжения и мощности узлов:")
 print(best.node_table())
 print("\nПотоки мощности по ветвям:")
@@ -72,6 +72,7 @@ fig, ax = plt.subplots(figsize=(7, 4))
 for res in results:
     ax.semilogy(range(1, len(res.history) + 1), res.history, marker="o", ms=3,
                 label=f"{res.method} ({res.iterations} ит.)")
+ax.set_xscale("log")  # градиентный метод делает тысячи итераций
 ax.set_xlabel("Номер итерации")
 ax.set_ylabel("Невязка (кВ или МВА)")
 ax.set_title("Сходимость итерационных методов")
