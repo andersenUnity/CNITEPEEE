@@ -1,2 +1,0 @@
-# Макросы RastrWin3: в репозитории — UTF-8, в рабочей папке — Windows-1251 и CRLF
-*.rbs text working-tree-encoding=cp1251 eol=crlf

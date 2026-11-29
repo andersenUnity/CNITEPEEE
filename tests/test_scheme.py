@@ -273,9 +273,9 @@ def test_skip_rows_left_from_previous_export(tmp_path):
     assert net.branches["p_ip_rastr"].iloc[0] == 10      # знак перетока RastrWin3 перевёрнут
 
 
-def test_read_macro_export(tmp_path):
-    """Формат макроса rastr/export_csv.rbs: заголовки — коды полей, «;»,
-    десятичная точка, полная точность, cp1251, CRLF, тип узла и ветви текстом."""
+def test_read_export_with_field_codes(tmp_path):
+    """Выгрузка с заголовками-кодами полей: «;», десятичная точка,
+    полная точность, cp1251, CRLF, тип узла и ветви текстом."""
     _write(tmp_path / "nodes.csv",
            "sta;tip;ny;name;uhom;pg;qg;vzd;qmin;qmax;gsh;bsh;vras;delta\r\n"
            "0;База;8;;110;2.176;-15.111;115;-10000;10000;0;0;115;0\r\n"
