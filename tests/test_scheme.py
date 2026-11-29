@@ -201,3 +201,31 @@ def test_missing_columns_message(tmp_path):
     _write(tmp_path / "branches.csv", "N_нач;N_кон;R;X\n1;2;1;1\n")
     with pytest.raises(ValueError, match="не найдены столбцы"):
         pf.load_scheme(tmp_path)
+
+
+# --- сравнение с результатами RastrWin3 из тех же CSV -----------------------
+
+
+def test_rastr_results_from_export(net_actual):
+    """В примере есть столбцы результатов RastrWin3 (V, Delta, P_нач … I max):
+    сравнение берётся из тех же файлов, отклонения — в пределах округления."""
+    rastr = report.rastr_results(net_actual)
+    assert rastr is not None and rastr.attrs["current"] == "max"
+    results = {m: pf.solve(net_actual, m) for m in pf.METHODS}
+    acc = report.accuracy_summary(results, rastr)
+    assert (acc["max|ΔU, кВ|"] < 0.01).all()
+    assert (acc["max|ΔP, МВт|"] < 0.01).all() and (acc["max|ΔQ, Мвар|"] < 0.02).all()
+    assert (acc["max|ΔI, А|"] < 0.6).all()                 # I max округлён до 1 А
+    dev = report.deviation_table(results, rastr)
+    assert set(dev.columns.get_level_values(0)) == set(pf.METHODS)
+
+
+def test_node_and_flow_comparison(net_actual):
+    res = pf.solve(net_actual)
+    nodes = report.node_comparison({"Ньютон": res})
+    assert nodes[("Ньютон", "ΔU, кВ")].abs().max() < 0.01
+    assert nodes[("Ньютон", "Δδ, град")].abs().max() < 0.01
+    flows = report.flow_comparison(res)
+    for c in ("Pнач, МВт", "Qнач, Мвар", "Pкон, МВт", "Qкон, Мвар"):
+        assert flows[(c, "Δ")].abs().max() < 0.01, c
+    assert len(flows) == len(net_actual.branches)

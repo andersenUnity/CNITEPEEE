@@ -58,10 +58,12 @@ def _element_names(net: Network) -> tuple[list[str], list[str], list[str]]:
     return lines, loads, trs
 
 
-def element_table(res: PowerFlowResult) -> pd.DataFrame:
+def element_table(res: PowerFlowResult, current: str = "start") -> pd.DataFrame:
     """Значения I_ij, S_ij, U_i по элементам сети для одного расчёта.
 
-    Линия, трансформатор: ток и мощность в начале ветви, напряжение узла начала.
+    Линия, трансформатор: мощность в начале ветви, напряжение узла начала,
+    ток в начале ветви (current="start") или наибольший из токов по концам
+    (current="max" — как «I max» в RastrWin3).
     Нагрузка: ток и мощность нагрузки (с учётом СХН), напряжение узла.
     """
     net = res.network
@@ -69,7 +71,8 @@ def element_table(res: PowerFlowResult) -> pd.DataFrame:
     lines, trs = [], []
     for f in res.branch_flows():
         br = f["branch"]
-        row = {"I, А": abs(f["Ii"]) / SQRT3 * 1e3, "P, МВт": f["Sij"].real,
+        I = abs(f["Ii"]) if current == "start" else max(abs(f["Ii"]), abs(f["Ij"]))
+        row = {"I, А": I / SQRT3 * 1e3, "P, МВт": f["Sij"].real,
                "Q, Мвар": f["Sij"].imag, "U, кВ": Vm[br.i]}
         (trs if is_transformer(br) else lines).append(row)
     loads = []
@@ -82,17 +85,22 @@ def element_table(res: PowerFlowResult) -> pd.DataFrame:
     return pd.DataFrame(lines + loads + trs, index=pd.Index(names, name="Элемент сети"))
 
 
+def _current_mode(rastr: pd.DataFrame | None) -> str:
+    return (rastr.attrs.get("current", "start") if rastr is not None else "start")
+
+
 def comparison_table(results: dict[str, PowerFlowResult],
                      rastr: pd.DataFrame | None = None) -> pd.DataFrame:
     """Таблица 1: результаты нескольких методов (и RastrWin3) рядом.
 
     results — {подпись: результат}, например {"Метод Ньютона": res, ...}.
-    rastr   — результаты RastrWin3 в формате rastr_template()
+    rastr   — результаты RastrWin3: rastr_results() или read_rastr()
               (индекс — элемент сети; столбцы I, P, Q, U).
     """
+    mode = _current_mode(rastr)
     parts = {}
     for label, res in results.items():
-        t = element_table(res)
+        t = element_table(res, mode)
         parts[label] = pd.DataFrame({
             "I_ij, А": t["I, А"],
             "S_ij, МВА": [f"{p:.2f}{q:+.2f}j" for p, q in zip(t["P, МВт"], t["Q, Мвар"])],
@@ -108,15 +116,91 @@ def comparison_table(results: dict[str, PowerFlowResult],
     return pd.concat(parts, axis=1)
 
 
-def deviation_table(res: PowerFlowResult, rastr: pd.DataFrame) -> pd.DataFrame:
-    """Отклонения расчёта от RastrWin3, % (п. 8 задания 1)."""
-    t = element_table(res)
-    r = rastr.reindex(t.index)
-    out = pd.DataFrame(index=t.index)
-    for col, rc in (("I, А", "I"), ("P, МВт", "P"), ("Q, Мвар", "Q"), ("U, кВ", "U")):
-        base = r[rc].astype(float)
-        out[f"Δ{col.split(',')[0]}, %"] = (t[col] - base) / base.abs().where(base != 0) * 100
-    return out
+_QTY = (("I, А", "I"), ("P, МВт", "P"), ("Q, Мвар", "Q"), ("U, кВ", "U"))
+
+
+def deviation_table(results: PowerFlowResult | dict[str, PowerFlowResult],
+                    rastr: pd.DataFrame, relative: bool = False) -> pd.DataFrame:
+    """Таблица разностей «расчёт − RastrWin3» по элементам сети (п. 8–9).
+
+    Для одного результата — столбцы ΔI, ΔP, ΔQ, ΔU; для словаря методов —
+    те же столбцы под каждым методом. relative=True — в процентах от
+    значения RastrWin3, иначе в именованных единицах (А, МВт, Мвар, кВ).
+    """
+    if isinstance(results, PowerFlowResult):
+        results = {"": results}
+    mode = _current_mode(rastr)
+    parts = {}
+    for label, res in results.items():
+        t = element_table(res, mode)
+        r = rastr.reindex(t.index)
+        out = pd.DataFrame(index=t.index)
+        for col, rc in _QTY:
+            base = r[rc].astype(float)
+            d = t[col] - base
+            name, unit = col.split(", ")
+            if relative:
+                out[f"Δ{name}, %"] = d / base.abs().where(base != 0) * 100
+            else:
+                out[f"Δ{name}, {unit}"] = d
+        parts[label] = out
+    return parts[""] if list(parts) == [""] else pd.concat(parts, axis=1)
+
+
+def accuracy_summary(results: dict[str, PowerFlowResult], rastr: pd.DataFrame) -> pd.DataFrame:
+    """Сводка точности: наибольшие по модулю отклонения от RastrWin3 по каждому методу."""
+    rows = {}
+    for label, res in results.items():
+        a = deviation_table(res, rastr).abs().max()
+        rel = deviation_table(res, rastr, relative=True).abs().max()
+        row = {f"max|{k}|": v for k, v in a.items()}
+        row |= {f"max|{k}|": v for k, v in rel.items()}
+        row["Итераций"] = res.iterations
+        rows[label] = row
+    return pd.DataFrame(rows).T.astype({"Итераций": int})
+
+
+def node_comparison(results: dict[str, PowerFlowResult]) -> pd.DataFrame | None:
+    """Напряжения узлов: модуль и угол по методам и по RastrWin3, разности."""
+    net = next(iter(results.values())).network
+    nd = net.nodes
+    if "u_rastr" not in nd or nd["u_rastr"].isna().all():
+        return None
+    Ur = nd["u_rastr"].to_numpy(dtype=float)
+    dr = nd["delta_rastr"].to_numpy(dtype=float) if "delta_rastr" in nd else np.full(net.n, np.nan)
+    idx = pd.Index(nd["ny"].to_numpy(), name="Узел")
+    parts = {"RastrWin": pd.DataFrame({"U, кВ": Ur, "δ, град": dr}, index=idx)}
+    for label, res in results.items():
+        U, d = np.abs(res.U), np.rad2deg(np.angle(res.U))
+        parts[label] = pd.DataFrame({"U, кВ": U, "δ, град": d,
+                                     "ΔU, кВ": U - Ur, "Δδ, град": d - dr}, index=idx)
+    return pd.concat(parts, axis=1)
+
+
+def flow_comparison(res: PowerFlowResult) -> pd.DataFrame | None:
+    """Перетоки мощности и токи по ветвям: расчёт, RastrWin3 и разности."""
+    br = res.network.branches
+    if not {"p_ip_rastr", "q_ip_rastr"} <= set(br.columns):
+        return None
+    calc = res.branch_table()
+    out = pd.DataFrame({"Ветвь": [n or f"{a}-{b}" for n, a, b in zip(calc["Название"], calc["ip"], calc["iq"])]})
+    pairs = [("Pнач, МВт", "p_ip_rastr"), ("Qнач, Мвар", "q_ip_rastr"),
+             ("Pкон, МВт", "p_iq_rastr"), ("Qкон, Мвар", "q_iq_rastr"),
+             ("Iнач, А", "i_ip_rastr"), ("Iкон, А", "i_iq_rastr")]
+    if "i_ip_rastr" not in br and "i_max_rastr" in br:
+        calc["Imax, А"] = calc[["Iнач, А", "Iкон, А"]].max(axis=1)
+        pairs.append(("Imax, А", "i_max_rastr"))
+    cols = {}
+    for c, rc in pairs:
+        if rc not in br:
+            continue
+        r = br[rc].to_numpy(dtype=float)
+        cols[(c, "расчёт")] = calc[c].to_numpy()
+        cols[(c, "RastrWin")] = r
+        cols[(c, "Δ")] = calc[c].to_numpy() - r
+    df = pd.DataFrame(cols, index=pd.Index(out["Ветвь"], name="Ветвь"))
+    df.columns = pd.MultiIndex.from_tuples(df.columns)
+    return df
 
 
 def rastr_template(net: Network, path: str | Path) -> Path:
@@ -206,7 +290,9 @@ def rastr_results(net: Network) -> pd.DataFrame | None:
     loads = [{"I": abs(Sl[i]) / (SQRT3 * U[i]) * 1e3, "P": Sl[i].real, "Q": Sl[i].imag, "U": U[i]}
              for i, nd_row in enumerate(nd.itertuples()) if nd_row.pn or nd_row.qn]
     names = sum(_element_names(net), [])
-    return pd.DataFrame(lines + loads + trs, index=pd.Index(names, name="element"))
+    df = pd.DataFrame(lines + loads + trs, index=pd.Index(names, name="element"))
+    df.attrs["current"] = "max" if i_col == "i_max_rastr" else "start"
+    return df
 
 
 def slack_check(res: PowerFlowResult) -> pd.DataFrame:

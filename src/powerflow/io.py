@@ -27,8 +27,10 @@
 3. **Отключённые элементы** (столбец «О»/sta ≠ 0) исключаются.
 
 4. **Результаты RastrWin3** (если есть в файлах: V, Delta узлов; P_нач, Q_нач,
-   I ветвей) сохраняются в столбцах *_rastr и используются для сравнения
-   (report.rastr_results).
+   P_кон, Q_кон, I ветвей) сохраняются в столбцах *_rastr и используются для
+   сравнения (report.rastr_results, report.node_comparison,
+   report.flow_comparison). P_кон, Q_кон — мощность в конце ветви в
+   направлении от начала к концу (как Pкон в branch_table).
 """
 
 from __future__ import annotations
@@ -80,7 +82,10 @@ BRANCH_ALIASES = {
     "ktr": ["ktr", "Кт/r", "Kт/r", "Кт", "Kt/r"],
     "p_ip_rastr": ["pl_ip", "P_нач"],
     "q_ip_rastr": ["ql_ip", "Q_нач"],
+    "p_iq_rastr": ["pl_iq", "P_кон"],
+    "q_iq_rastr": ["ql_iq", "Q_кон"],
     "i_ip_rastr": ["ib", "I_нач"],
+    "i_iq_rastr": ["ie", "I_кон"],
     "i_max_rastr": ["i_max", "I max", "I_max", "Imax"],
 }
 LOAD_ALIASES = {

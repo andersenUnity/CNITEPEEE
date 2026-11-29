@@ -40,7 +40,7 @@ TABLE_METHODS = {
 }
 TOL = 0.001  # точность ε: max|f_i| < ε, МВА (f — вектор невязок)
 
-pd.set_option("display.precision", 3)
+pd.set_option("display.float_format", lambda v: f"{v:.4f}")
 pd.set_option("display.width", 200)
 pd.set_option("display.max_columns", None)
 OUT.mkdir(exist_ok=True)
@@ -107,6 +107,8 @@ if rastr is None:
         report.rastr_template(net, RASTR)
     print(f"Результаты RastrWin3 не заполнены — внесите их в {RASTR}")
 chosen = {label: all_results[m] for label, m in TABLE_METHODS.items()}
+if rastr is not None and rastr.attrs.get("current") == "max":
+    print("I_ij — наибольший из токов по концам ветви (как «I max» в RastrWin3)")
 table1 = report.comparison_table(chosen, rastr)
 print(table1)
 sheets = {
@@ -115,10 +117,28 @@ sheets = {
     "Итерации": pd.DataFrame({r.method: pd.Series(r.history) for r in all_results.values()}),
 }
 if rastr is not None:
-    dev = report.deviation_table(ref, rastr)
-    print("\nОтклонение метода Ньютона от RastrWin3, %:")
+    section("Пп. 8–9. Разности «расчёт − RastrWin3» по элементам сети")
+    dev = report.deviation_table(chosen, rastr)
+    dev_pct = report.deviation_table(chosen, rastr, relative=True)
     print(dev)
-    sheets["Отклонения от Rastr"] = dev
+    print("\nТо же, % от значения RastrWin3:")
+    print(dev_pct)
+    section("Точность: наибольшие отклонения от RastrWin3")
+    acc = report.accuracy_summary(chosen, rastr)
+    print(acc)
+    sheets |= {"Разности с Rastr": dev, "Разности с Rastr, %": dev_pct, "Точность": acc}
+
+nodes_cmp = report.node_comparison(chosen)
+if nodes_cmp is not None:
+    section("Напряжения узлов: расчёт и RastrWin3")
+    print(nodes_cmp)
+    sheets["Узлы vs Rastr"] = nodes_cmp
+
+flows_cmp = report.flow_comparison(ref)
+if flows_cmp is not None:
+    section("Перетоки мощности и токи (метод Ньютона): расчёт и RastrWin3")
+    print(flows_cmp)
+    sheets["Перетоки vs Rastr"] = flows_cmp
 
 path = pf.save_excel(OUT / "results.xlsx", sheets)
 print(f"\nВсе таблицы: {path}\nГрафик сходимости: {OUT / 'convergence.png'}")
