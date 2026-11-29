@@ -296,3 +296,13 @@ def test_read_export_with_field_codes(tmp_path):
     assert net.branches["p_ip_rastr"].iloc[0] == pytest.approx(41.2)   # знак RastrWin3 перевёрнут
     assert report.rastr_results(net).attrs["current"] == "start"      # есть ib — ток начала
     assert pf.solve(net).converged
+
+
+def test_warn_admittances_in_siemens(tmp_path):
+    """Проводимости, выгруженные в См (Z(...) в макросе), а не в мкСм — предупреждение."""
+    _write(tmp_path / "nodes.csv",
+           "sta;tip;ny;uhom;vzd;bsh\r\n0;База;1;110;115;0\r\n0;Нагр;2;10;0;-0.2721\r\n", "cp1251")
+    _write(tmp_path / "branches.csv",
+           "sta;tip;ip;iq;r;x;b;ktr\r\n0;ЛЭП;1;2;5;20;-0.0001;0\r\n", "cp1251")
+    with pytest.warns(UserWarning, match="в См"):
+        pf.load_scheme(tmp_path)

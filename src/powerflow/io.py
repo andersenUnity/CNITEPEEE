@@ -239,6 +239,21 @@ def _merge_loads(nodes: pd.DataFrame, loads_path: Path) -> None:
         nodes.loc[has_load, column] = nodes.loc[has_load, "ny"].map(loads_by_node[column]).to_numpy()
 
 
+def _warn_if_siemens(branch_table: pd.DataFrame, node_table: pd.DataFrame, file_name: str) -> None:
+    """Проводимости должны быть в мкСм. Если у всех линий |B| < 0,01, они, скорее
+    всего, выгружены в См (через Z(...) в макросе RastrWin3) — расчёт будет неверным."""
+    is_line = branch_table["ktr"].fillna(0) == 0
+    line_b = branch_table.loc[is_line, "b"].abs()
+    if (line_b > 0).any() and line_b.max() < 0.01:
+        warnings.warn(f"{file_name}: проводимости линий B не больше {line_b.max():g} — похоже, они в См, "
+                      "а нужны мкСм (как в таблице RastrWin3). Умножьте g, b, Gш, Bш на 10⁶.",
+                      stacklevel=3)
+    node_b = node_table["bsh"].abs()
+    if (node_b > 0).any() and node_b[node_b > 0].max() < 0.01 * 1e3:
+        warnings.warn("Bш узлов подозрительно малы — проверьте, что они в мкСм, а не в См.",
+                      stacklevel=3)
+
+
 def read_tables(path: str | Path = DEFAULT_SCHEME, *, generation: str = "actual",
                 nodes: str | Path | None = None, branches: str | Path | None = None,
                 loads: str | Path | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -291,6 +306,7 @@ def read_tables(path: str | Path = DEFAULT_SCHEME, *, generation: str = "actual"
     branch_table["iq"] = branch_table["iq"].astype(int)
     for column in ("g", "b", "ktr"):
         branch_table[column] = branch_table[column].fillna(0.0) if column in branch_table else 0.0
+    _warn_if_siemens(branch_table, node_table, paths["branches"].name)
     branch_table["b"] = 0.0 - branch_table["b"]    # знак: RastrWin3 → аналитика
     # Перетоки RastrWin3 положительны в направлении от конца ветви к началу:
     # pl_ip = −(мощность из узла начала в ветвь), pl_iq = −(мощность, пришедшая
