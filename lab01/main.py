@@ -9,8 +9,7 @@
 
 Результаты — в lab01/results/:
     results.xlsx      — все таблицы (Y, режим, ветви, баланс, таблица 1);
-    uur.txt           — система уравнений УР в численном виде (п. 4);
-    convergence.png   — сходимость методов.
+    uur.txt           — система уравнений УР в численном виде (п. 4).
 Результаты RastrWin3 (п. 8) берутся из выгрузки (столбцы V узлов, P_нач,
 Q_нач, I ветвей), а если их там нет — из lab01/rastrwin.csv (шаблон
 создаётся при первом запуске).
@@ -18,15 +17,11 @@ Q_нач, I ветвей), а если их там нет — из lab01/rastrwi
 
 from pathlib import Path
 
-import matplotlib
-
-matplotlib.use("Agg")  # графики — в файл, без окна
 import numpy as np
 import pandas as pd
 
 import powerflow as pf
 from powerflow import report
-from powerflow.plotting import plot_convergence
 
 HERE = Path(__file__).parent
 RESULTS_DIR = HERE / "results"
@@ -72,7 +67,6 @@ print_header("П. 5. Решение УУР итерационными метод
 results_by_method = {name: pf.solve(net, name, tol=TOL) for name in pf.METHODS}
 for result in results_by_method.values():
     print(result)
-plot_convergence(list(results_by_method.values()), RESULTS_DIR / "convergence.png")
 
 newton_result = results_by_method["newton"]
 for result in results_by_method.values():
@@ -145,4 +139,4 @@ if flow_comparison is not None:
     excel_sheets["Перетоки vs Rastr"] = flow_comparison
 
 excel_file = pf.save_excel(RESULTS_DIR / "results.xlsx", excel_sheets)
-print(f"\nВсе таблицы: {excel_file}\nГрафик сходимости: {RESULTS_DIR / 'convergence.png'}")
+print(f"\nВсе таблицы: {excel_file}")

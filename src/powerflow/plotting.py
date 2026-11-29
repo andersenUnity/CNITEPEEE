@@ -1,4 +1,4 @@
-"""Графики для отчётов: сходимость методов, область устойчивости."""
+"""Графики для отчётов: область устойчивости (задание 2)."""
 
 from __future__ import annotations
 
@@ -7,27 +7,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import pandas as pd
 
-from .solvers import PowerFlowResult
 from .weighting import WeightingResult, region_boundary
-
-
-def plot_convergence(results: list[PowerFlowResult], path: str | Path | None = None):
-    """Невязка max|f| по итерациям для каждого метода."""
-    figure, axes = plt.subplots(figsize=(7, 4))
-    for result in results:
-        iteration_numbers = range(1, len(result.history) + 1)
-        axes.semilogy(iteration_numbers, result.history, marker="o", ms=3,
-                      label=f"{result.method} ({result.iterations} ит.)")
-    axes.set_xscale("log")  # градиентный метод делает тысячи итераций
-    axes.set_xlabel("Номер итерации")
-    axes.set_ylabel("Невязка max|f|, МВА")
-    axes.set_title("Сходимость итерационных методов")
-    axes.grid(True, which="both", alpha=0.3)
-    axes.legend(fontsize=8)
-    figure.tight_layout()
-    if path:
-        figure.savefig(path, dpi=150)
-    return figure
 
 
 def plot_region(results: list[WeightingResult], x: str, y: str,
