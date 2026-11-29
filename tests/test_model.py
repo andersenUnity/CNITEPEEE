@@ -1,6 +1,5 @@
-"""Формирование матриц из исходных данных, расчёт с пределами Q, отчёты."""
+"""Элементы схемы → матрицы, расчёт с пределами Q, отчёты."""
 
-import copy
 import math
 
 import numpy as np
@@ -8,28 +7,27 @@ import pytest
 
 import powerflow as pf
 from powerflow import core, report
+from powerflow.elements import Generator, Line, Load, Node, Scheme, Transformer
 
 
 @pytest.fixture(scope="module")
-def data():
+def scheme():
     return pf.load_input()
 
 
 @pytest.fixture(scope="module")
-def newton_result(data):
-    return pf.solve(data, "newton", tol=1e-9)
+def newton_result(scheme):
+    return pf.solve(scheme, "newton", tol=1e-9)
 
 
 def _two_node_data(kt=0.0868, B_line=None):
     """Узел 1 — база 110 кВ, узел 2 — нагрузка 10 кВ за трансформатором (или линией)."""
-    data = {"U_NOM": {1: 110, 2: 10}, "BASE_NODE": 1, "U_BASE": 115.0, "DELTA_BASE": 0.0,
-            "GENERATORS": {}, "LOADS": {2: (20.0, 8.0, 0)}, "SHUNTS": {},
-            "LINES": [], "TRANSFORMERS": [(1, 2, 0.37, 12.3, 0.0, 0.0, kt)],
-            "LOAD_CHARACTERISTICS": {0: ((1, 0, 0), (1, 0, 0))}}
-    if B_line is not None:
-        data["U_NOM"][2] = 110
-        data["LINES"], data["TRANSFORMERS"] = [(1, 2, 5.0, 10.0, B_line)], []
-    return data
+    scheme = Scheme(base=1, U_base=115.0).add(Node(1, 110), Load(2, 20.0, 8.0))
+    if B_line is None:
+        scheme.add(Node(2, 10), Transformer(1, 2, R=0.37, X=12.3, kt=kt))
+    else:
+        scheme.add(Node(2, 110), Line(1, 2, R=5.0, X=10.0, B=B_line))
+    return scheme
 
 
 def test_line_admittances():
@@ -55,20 +53,20 @@ def test_phase_shifting_transformer():
     assert np.isclose(flow["Sij"] + flow["Sji"], abs(flow["Ii"]) ** 2 * complex(0.37, 12.3))
 
 
-def test_scheme_meets_assignment(data):
+def test_scheme_meets_assignment(scheme):
     """Требования методички к схеме (docs/assignment.md, общие указания)."""
-    assert len(data["U_NOM"]) >= 5 and len(data["LINES"]) + len(data["TRANSFORMERS"]) >= 7
-    assert len(data["GENERATORS"]) >= 2 and len(data["LOADS"]) >= 3
-    assert len(data["TRANSFORMERS"]) >= 2 and any(B > 0 for B in data["SHUNTS"].values())
-    assert all(characteristic > 0 for _, _, characteristic in data["LOADS"].values())
+    assert len(scheme.nodes) >= 5 and len(scheme.branches) >= 7
+    assert len(scheme.generators) >= 2 and len(scheme.loads) >= 3
+    assert len(scheme.transformers) >= 2 and any(shunt.B > 0 for shunt in scheme.shunts)
+    assert all(load.characteristic.Q != (1.0, 0.0, 0.0) for load in scheme.loads)   # СХН заданы
 
 
 @pytest.mark.parametrize("method", list(core.METHODS))
-def test_matches_rastr(data, method):
-    """Все методы совпадают с RastrWin3 (раздел RASTR) — до 0,001 кВ и 0,01 МВт."""
-    result = pf.solve(data, method)
+def test_matches_rastr(scheme, method):
+    """Все методы совпадают с RastrWin3 (scheme.rastr) — до 0,001 кВ и 0,01 МВт."""
+    result = pf.solve(scheme, method)
     assert result["converged"] and not result["q_limited"]
-    U_rastr = np.array([data["RASTR"]["nodes"][node][0] for node in result["model"]["nodes"]])
+    U_rastr = np.array([scheme.rastr["nodes"][node][0] for node in result["model"]["nodes"]])
     assert np.abs(np.abs(result["U"]) - U_rastr).max() < 0.001
     accuracy = report.accuracy_summary({method: result})
     assert accuracy["max|ΔP, МВт|"].iloc[0] < 0.01
@@ -100,9 +98,9 @@ def test_jacobian_with_load_characteristics(newton_result):
     assert np.allclose(J, J_numeric, rtol=1e-4, atol=1e-3)
 
 
-def test_q_limits(data):
-    limited_data = copy.deepcopy(data)
-    limited_data["GENERATORS"][1] = (80.0, 10.5, -25.0, 30.0)
+def test_q_limits(scheme):
+    limited_data = scheme.copy()
+    limited_data.generator(1).Q_max = 30.0
     result = pf.solve(limited_data)
     assert result["converged"] and result["q_limited"] == [1]
     i = result["model"]["index"][1]
@@ -110,14 +108,14 @@ def test_q_limits(data):
     assert abs(result["U"][i]) < 10.5                     # напряжение не удержано
 
 
-def test_isolated_node_error(data):
-    broken = copy.deepcopy(data)
-    broken["TRANSFORMERS"] = [t for t in broken["TRANSFORMERS"] if (t[0], t[1]) != (2, 1)]
+def test_isolated_node_error(scheme):
+    broken = scheme.copy()
+    broken.transformers = [t for t in broken.transformers if (t.start, t.end) != (2, 1)]
     with pytest.raises(ValueError, match=r"Узлы \[1\]"):
         pf.build_model(broken)
 
 
-def test_levenberg_marquardt_from_bad_start(data, newton_result):
+def test_levenberg_marquardt_from_bad_start(scheme, newton_result):
     """С U0 = 0,8·Uном Л–М приходит к нормальному решению. (При 0,7·Uном на этой
     схеме он находит второе, «нижнее» решение с напряжением узла 5 около 2 кВ.)"""
     model = newton_result["model"]
@@ -135,3 +133,17 @@ def test_report_tables(newton_result):
     assert report.node_comparison(results)[("Ньютон", "ΔU, кВ")].abs().max() < 0.001
     text = report.equations_text(newton_result["model"])
     assert "P1:" in text and "Q1:" not in text and "Q2:" in text   # PV — только по P
+
+
+def test_elements_add_themselves():
+    """Каждый элемент добавляет в Y и S ровно свой вклад."""
+    index = {1: 0, 2: 1}
+    Y = np.zeros((2, 2), dtype=complex)
+    Line(1, 2, R=5.0, X=10.0, B=100.0).add_to_Y(Y, index)
+    y = 1 / complex(5, 10)
+    assert np.allclose(Y, [[y + 50e-6j, -y], [-y, y + 50e-6j]])
+    S_gen, U0 = np.zeros(2, dtype=complex), np.array([110, 110], dtype=complex)
+    Generator(2, P=50.0, U_set=112.0).add_to_S(S_gen, U0, index)
+    assert S_gen[1] == 50 and U0[1] == 112
+    with pytest.raises(TypeError):
+        Scheme(base=1, U_base=110).add("не элемент")

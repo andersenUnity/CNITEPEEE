@@ -10,12 +10,14 @@
 ## Структура
 
 ```
-input/scheme.py       ДАННЫЕ схемы: узлы, ветви, нагрузки, СХН, БСК + результаты RastrWin3
+input/scheme.py       ДАННЫЕ схемы: элементы-объекты (узлы, линии, тр-ры, генераторы, нагрузки, БСК)
+                      + результаты RastrWin3
 lab01/main.py         Задание 1: данные → Y, S, U0 → 3 метода → таблицы, сравнение с RastrWin3
 lab02/main.py         Задание 2: данные → сечения, ВИР → утяжеление → граница области
-src/powerflow/        общая часть (только функции, без классов)
+src/powerflow/        общая часть
+    elements.py         объекты элементов; каждый сам добавляет свой вклад в Y или S
     core.py             методы Ньютона, градиентный, Левенберга–Марквардта на массивах numpy
-    model.py            чтение данных, формирование Y, S(U), U0; расчёт с пределами Q; перетоки
+    model.py            сборка Y, S(U), U0 из элементов; расчёт с пределами Q; перетоки
     report.py           таблицы: узлы, ветви, баланс, таблица 1, сравнение с RastrWin3, УУР
     weighting.py        сечения, ВИР, утяжеление, граница области
     plotting.py         график области устойчивости
@@ -51,11 +53,14 @@ pip install -e .
 
 ## Порядок работы
 
-1. **Данные.** Внести схему в `input/scheme.py`: номинальные напряжения узлов,
-   базисный узел, генераторы (P, Uзад, Qmin, Qmax), нагрузки (P, Q, номер СХН),
-   БСК, линии (R, X, B), трансформаторы (R, X, G, B, Кт). Знаки проводимостей —
+1. **Данные.** Внести схему в `input/scheme.py` — каждый элемент объектом:
+   `Node(1, U_nom=10)`, `Generator(1, P=80, U_set=10.5, Q_min=-25, Q_max=65)`,
+   `Load(2, P=40, Q=19, characteristic=SHN_1)`, `Shunt(5, B=272109)`,
+   `Line(2, 3, R=6.36, X=10.325, B=109.88)`,
+   `Transformer(2, 1, R=0.37, X=12.3, G=8.196, B=-46.957, kt=0.0868)` —
+   и добавить в схему: `scheme.add(...)`. Знаки проводимостей —
    аналитические: ёмкостная с плюсом, индуктивная с минусом (в RastrWin3 наоборот).
-   Результаты RastrWin3 для сравнения — в разделе `RASTR` того же файла.
+   Результаты RastrWin3 для сравнения — `scheme.rastr` в том же файле.
 2. **Задание 1:** `uv run python lab01/main.py` — см. [lab01/README.md](lab01/README.md).
 3. **Задание 2:** `uv run python lab02/main.py` — см. [lab02/README.md](lab02/README.md).
 
@@ -83,14 +88,25 @@ U, converged, iterations, history = core.newton(Y, S, U0, pv, pq, tol=0.001)
 #   U0 — начальные напряжения; pv, pq — индексы генераторных и нагрузочных узлов
 ```
 
-Те же матрицы из `input/scheme.py`:
+Матрицы из элементов схемы — каждый элемент сам добавляет свой вклад:
+
+```python
+import numpy as np
+from powerflow.elements import Line, Transformer
+
+index = {2: 0, 3: 1}                   # номер узла → строка матрицы
+Y = np.zeros((2, 2), dtype=complex)
+Line(2, 3, R=6.36, X=10.325, B=109.88).add_to_Y(Y, index)   # Yii += y + jB/2, Yij −= y
+```
+
+Вся схема из `input/scheme.py`:
 
 ```python
 import powerflow as pf
 
-data = pf.load_input()                 # input/scheme.py → словарь
-model = pf.build_model(data)           # model["Y"], model["S"], model["U0"], model["pv"], model["pq"]
-result = pf.solve(data, "newton")      # расчёт с учётом пределов Q генераторов
+scheme = pf.load_input()               # объект Scheme со всеми элементами
+model = pf.build_model(scheme)         # model["Y"], model["S"], model["U0"], model["pv"], model["pq"]
+result = pf.solve(scheme, "newton")    # расчёт с учётом пределов Q генераторов
 print(pf.report.node_table(result))    # U, δ, генерация, нагрузка, БСК
 print(pf.report.branch_table(result))  # перетоки, потери, токи
 ```
@@ -106,7 +122,7 @@ print(pf.report.branch_table(result))  # перетоки, потери, ток�
 
 ## Базисно-балансирующий узел
 
-В схеме один такой узел (`BASE_NODE` в `input/scheme.py`):
+В схеме один такой узел (`Scheme(base=…, U_base=…)` в `input/scheme.py`):
 
 * **базисный** — его напряжение задано по модулю и фазе, это точка отсчёта
   для напряжений остальных узлов;

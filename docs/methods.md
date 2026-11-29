@@ -388,8 +388,8 @@ J_z = J · D,   D = diag(1, …, 1, U_ном,1, …, U_ном,m),   Δx = D · �
 import powerflow as pf
 from powerflow import weighting
 
-data = pf.load_input()                     # input/scheme.py
-model = pf.build_model(data)               # Y, S(U), U0, pv, pq
+scheme = pf.load_input()                   # input/scheme.py
+model = pf.build_model(scheme)             # Y, S(U), U0, pv, pq
 
 result = pf.run_method(model, "newton")    # ε = 0,001 МВА по умолчанию
 print(result["iterations"], result["history"])   # max|f| на каждой итерации
@@ -400,7 +400,7 @@ U0[model["pq"]] *= 0.8
 pf.run_method(model, "levenberg_marquardt", U0=U0)
 
 # Утяжеление: нагрузка узла 5 увеличена на t = 100 МВт
-heavy = pf.build_model(weighting.apply_trajectory(data, {"name": "ВИР", "dP_load": {5: 1}}, 100))
+heavy = pf.build_model(weighting.apply_trajectory(scheme, {"name": "ВИР", "dP_load": {5: 1}}, 100))
 for method in ("newton", "gradient", "levenberg_marquardt"):
     r = pf.run_method(heavy, method)
     print(r["method"], r["converged"], r["iterations"], r["history"][-1])

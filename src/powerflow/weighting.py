@@ -23,6 +23,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from .elements import Scheme
 from .model import branch_flows, solve, with_changes
 
 # ---------------------------------------------------------------------------
@@ -34,8 +35,8 @@ def _section_branches(model: dict, section: dict) -> list[tuple[int, int]]:
     """(номер ветви в model["branches"], направление ±1) для связей КС."""
     found = []
     for a, b in section["links"]:
-        matches = [(k, +1) for k, br in enumerate(model["branches"]) if (br["start"], br["end"]) == (a, b)]
-        matches += [(k, -1) for k, br in enumerate(model["branches"]) if (br["start"], br["end"]) == (b, a)]
+        matches = [(k, +1) for k, br in enumerate(model["branches"]) if (br.start, br.end) == (a, b)]
+        matches += [(k, -1) for k, br in enumerate(model["branches"]) if (br.start, br.end) == (b, a)]
         if not matches:
             raise ValueError(f"{section['name']}: нет ветви {a}-{b}")
         found += matches          # параллельные ветви входят все
@@ -55,8 +56,8 @@ def section_split(model: dict, section: dict) -> tuple[list[int], list[int]] | N
     neighbours = {node: set() for node in model["nodes"]}
     for k, branch in enumerate(model["branches"]):
         if k not in cut:
-            neighbours[branch["start"]].add(branch["end"])
-            neighbours[branch["end"]].add(branch["start"])
+            neighbours[branch.start].add(branch.end)
+            neighbours[branch.end].add(branch.start)
     parts, unvisited = [], set(model["nodes"])
     while unvisited:
         start = min(unvisited)
@@ -72,7 +73,7 @@ def section_split(model: dict, section: dict) -> tuple[list[int], list[int]] | N
 
 
 def describe_section(model: dict, section: dict) -> str:
-    links = [model["branches"][k]["name"] for k, _ in _section_branches(model, section)]
+    links = [model["branches"][k].name for k, _ in _section_branches(model, section)]
     parts = section_split(model, section)
     text = f"{section['name']}: связи {', '.join(links)}"
     if parts is None:
@@ -85,13 +86,17 @@ def describe_section(model: dict, section: dict) -> str:
 # ---------------------------------------------------------------------------
 
 
-def apply_trajectory(data: dict, trajectory: dict, t: float) -> dict:
-    """Исходные данные в точке t траектории утяжеления."""
-    gen_P = {node: data["GENERATORS"][node][0] + t * d
-             for node, d in trajectory.get("dP_gen", {}).items()}
-    load_P = {node: data["LOADS"].get(node, (0.0, 0.0, 0))[0] + t * d
+def apply_trajectory(scheme: Scheme, trajectory: dict, t: float) -> Scheme:
+    """Копия схемы в точке t траектории утяжеления."""
+    gen_P = {}
+    for node, d in trajectory.get("dP_gen", {}).items():
+        generator = scheme.generator(node)
+        if generator is None:
+            raise ValueError(f"{trajectory['name']}: в узле {node} нет генератора")
+        gen_P[node] = generator.P + t * d
+    load_P = {node: (scheme.load(node).P if scheme.load(node) else 0.0) + t * d
               for node, d in trajectory.get("dP_load", {}).items()}
-    return with_changes(data, gen_P, load_P, trajectory.get("keep_tg", True))
+    return with_changes(scheme, gen_P, load_P, trajectory.get("keep_tg", True))
 
 
 def describe_trajectory(trajectory: dict) -> str:
@@ -101,7 +106,7 @@ def describe_trajectory(trajectory: dict) -> str:
     return text + (f". {trajectory['description']}" if trajectory.get("description") else "")
 
 
-def weigh(data: dict, trajectory: dict, sections: list[dict], method: str = "newton",
+def weigh(scheme: Scheme, trajectory: dict, sections: list[dict], method: str = "newton",
           step: float = 10.0, min_step: float = 0.05, max_t: float = 1e4,
           q_limits: bool = True, U_min_rel: float = 0.5) -> dict:
     """Утяжеление по траектории до предела.
@@ -127,12 +132,12 @@ def weigh(data: dict, trajectory: dict, sections: list[dict], method: str = "new
         return result["converged"] and bool(np.all(np.abs(result["U"])
                                                    > U_min_rel * result["model"]["U_nom"]))
 
-    last = solve(apply_trajectory(data, trajectory, 0.0), method, q_limits=q_limits)
+    last = solve(apply_trajectory(scheme, trajectory, 0.0), method, q_limits=q_limits)
     if not last["converged"]:
         raise RuntimeError("Исходный режим не рассчитывается — утяжеление невозможно")
     points, t = [point(0.0, last)], 0.0
     while step >= min_step and t < max_t:
-        candidate = solve(apply_trajectory(data, trajectory, t + step), method,
+        candidate = solve(apply_trajectory(scheme, trajectory, t + step), method,
                           q_limits=q_limits, U0=last["U"])
         if acceptable(candidate):
             t += step

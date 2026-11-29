@@ -3,7 +3,7 @@
 Таблица 1 методички — «Сравнительные результаты расчётов УУР различными
 методами»: для каждого элемента сети (линии, нагрузки, трансформаторы)
 ток I_ij, А; мощность S_ij, МВА; напряжение U_i, кВ.
-Результаты RastrWin3 для сравнения — раздел RASTR в input/scheme.py.
+Результаты RastrWin3 для сравнения — scheme.rastr в input/scheme.py.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 
 from . import core
-from .model import MICRO, SQRT3, branch_flows
+from .model import SQRT3, branch_flows
 
 
 def _current_A(S: complex, U_abs: float) -> float:
@@ -28,14 +28,16 @@ def node_table(result: dict) -> pd.DataFrame:
     S_gen = core.node_powers(model["Y"], U) + S_load
     pq_without_generation = [i for i in model["pq"] if model["S_gen"][i] == 0]
     S_gen[pq_without_generation] = 0          # убрать численный шум
-    b_shunt = np.array([model["data"]["SHUNTS"].get(node, 0.0) for node in model["nodes"]]) * MICRO
+    y_shunt = np.zeros(len(model["nodes"]), dtype=complex)
+    for shunt in model["scheme"].shunts:
+        y_shunt[model["index"][shunt.node]] += shunt.y
     node_type = ["База" if i == model["base"] else "Ген" if i in model["pv"] else "Нагр"
                  for i in range(len(model["nodes"]))]
     return pd.DataFrame({
         "Тип": node_type, "U, кВ": U_abs, "δ, град": np.rad2deg(np.angle(U)),
         "Pг, МВт": S_gen.real, "Qг, Мвар": S_gen.imag,
         "Pн, МВт": S_load.real, "Qн, Мвар": S_load.imag,
-        "Qш, Мвар": U_abs ** 2 * b_shunt,
+        "Qш, Мвар": U_abs ** 2 * y_shunt.imag,
     }, index=pd.Index(model["nodes"], name="Узел"))
 
 
@@ -64,8 +66,8 @@ def power_balance(result: dict) -> pd.DataFrame:
     flows = branch_flows(result)
     losses_lines = sum((f["Sij"] + f["Sji"] for f in flows if f["kt"] is None), 0j)
     losses_transformers = sum((f["Sij"] + f["Sji"] for f in flows if f["kt"] is not None), 0j)
-    S_shunts = sum(abs(U[model["index"][node]]) ** 2 * np.conj(1j * B * MICRO)
-                   for node, B in model["data"]["SHUNTS"].items())
+    S_shunts = sum(abs(U[model["index"][shunt.node]]) ** 2 * np.conj(shunt.y)
+                   for shunt in model["scheme"].shunts)
     imbalance = S_gen.sum() - S_load.sum() - losses_lines - losses_transformers - S_shunts
     rows = {
         "Генерация всего": S_gen.sum(),
@@ -96,9 +98,9 @@ def element_table(result: dict) -> pd.DataFrame:
     for flow in (f for f in flows if f["kt"] is None):
         rows[flow["name"]] = (abs(flow["Ii"]) / SQRT3 * 1e3, flow["Sij"], U_abs[model["index"][flow["start"]]])
     S_load = model["load"](U_abs)
-    for node in model["data"]["LOADS"]:
-        i = model["index"][node]
-        rows[f"Нагрузка {node}"] = (_current_A(S_load[i], U_abs[i]), S_load[i], U_abs[i])
+    for load in model["scheme"].loads:
+        i = model["index"][load.node]
+        rows[f"Нагрузка {load.node}"] = (_current_A(S_load[i], U_abs[i]), S_load[i], U_abs[i])
     for flow in (f for f in flows if f["kt"] is not None):
         rows[flow["name"]] = (abs(flow["Ii"]) / SQRT3 * 1e3, flow["Sij"], U_abs[model["index"][flow["start"]]])
     return pd.DataFrame({"I, А": [r[0] for r in rows.values()],
@@ -109,24 +111,24 @@ def element_table(result: dict) -> pd.DataFrame:
 
 
 def rastr_element_table(model: dict) -> pd.DataFrame | None:
-    """Те же величины по данным RastrWin3 (раздел RASTR входных данных)."""
-    rastr = model["data"].get("RASTR")
+    """Те же величины по данным RastrWin3 (scheme.rastr)."""
+    rastr = model["scheme"].rastr
     if not rastr:
         return None
     U_rastr = {node: values[0] for node, values in rastr["nodes"].items()}
     rows = {}
     for kind in ("Линия", "Тр-р"):
-        for branch in (b for b in model["branches"] if b["kind"] == kind):
-            values = rastr["branches"].get((branch["start"], branch["end"]))
+        for branch in (b for b in model["branches"] if b.kind == kind):
+            values = rastr["branches"].get((branch.start, branch.end))
             if values is None:
                 continue
-            rows[branch["name"]] = (values[4], complex(values[0], values[1]), U_rastr[branch["start"]])
+            rows[branch.name] = (values[4], complex(values[0], values[1]), U_rastr[branch.start])
         if kind == "Линия":   # нагрузки — между линиями и трансформаторами
             U_abs = np.array([U_rastr[node] for node in model["nodes"]])
             S_load = model["load"](U_abs)
-            for node in model["data"]["LOADS"]:
-                i = model["index"][node]
-                rows[f"Нагрузка {node}"] = (_current_A(S_load[i], U_abs[i]), S_load[i], U_abs[i])
+            for load in model["scheme"].loads:
+                i = model["index"][load.node]
+                rows[f"Нагрузка {load.node}"] = (_current_A(S_load[i], U_abs[i]), S_load[i], U_abs[i])
     return pd.DataFrame({"I, А": [r[0] for r in rows.values()],
                          "P, МВт": [r[1].real for r in rows.values()],
                          "Q, Мвар": [r[1].imag for r in rows.values()],
@@ -190,7 +192,7 @@ def accuracy_summary(results: dict[str, dict]) -> pd.DataFrame | None:
 def node_comparison(results: dict[str, dict]) -> pd.DataFrame | None:
     """Напряжения узлов (модуль и угол): методы, RastrWin3, разности."""
     model = next(iter(results.values()))["model"]
-    rastr = model["data"].get("RASTR")
+    rastr = model["scheme"].rastr
     if not rastr:
         return None
     index = pd.Index(model["nodes"], name="Узел")
@@ -206,22 +208,22 @@ def node_comparison(results: dict[str, dict]) -> pd.DataFrame | None:
 
 def flow_comparison(result: dict) -> pd.DataFrame | None:
     """Перетоки и токи ветвей: расчёт, RastrWin3, разность."""
-    rastr = result["model"]["data"].get("RASTR")
+    rastr = result["model"]["scheme"].rastr
     if not rastr:
         return None
     calculated = branch_table(result)
     columns = ["Pнач, МВт", "Qнач, Мвар", "Pкон, МВт", "Qкон, Мвар", "Iнач, А", "Iкон, А"]
     table = {}
-    for flow in result["model"]["branches"]:
-        values = rastr["branches"].get((flow["start"], flow["end"]))
+    for branch in result["model"]["branches"]:
+        values = rastr["branches"].get((branch.start, branch.end))
         if values is None:
             continue
         row = {}
         for column, rastr_value in zip(columns, values):
-            value = calculated.loc[flow["name"], column]
+            value = calculated.loc[branch.name, column]
             row[(column, "расчёт")], row[(column, "RastrWin")], row[(column, "Δ")] = (
                 value, rastr_value, value - rastr_value)
-        table[flow["name"]] = row
+        table[branch.name] = row
     frame = pd.DataFrame.from_dict(table, orient="index")
     frame.columns = pd.MultiIndex.from_tuples(frame.columns)
     frame.index.name = "Ветвь"
@@ -232,15 +234,15 @@ def base_and_generators(result: dict) -> pd.DataFrame:
     """Мощность базисного узла и Q генераторов: расчёт и RastrWin3."""
     model = result["model"]
     nodes = node_table(result)
-    rastr = model["data"].get("RASTR") or {}
+    rastr = model["scheme"].rastr or {}
     base_node = model["nodes"][model["base"]]
     rows = {f"Базисный узел {base_node}: P, МВт": (nodes.loc[base_node, "Pг, МВт"],
                                                    complex(rastr.get("S_base", np.nan)).real),
             f"Базисный узел {base_node}: Q, Мвар": (nodes.loc[base_node, "Qг, Мвар"],
                                                     complex(rastr.get("S_base", np.nan)).imag)}
-    for node, (P, U_set, Q_min, Q_max) in model["data"]["GENERATORS"].items():
-        rows[f"Генератор {node}: Q, Мвар ({Q_min:g}…{Q_max:g})"] = (
-            nodes.loc[node, "Qг, Мвар"], rastr.get("Q_gen", {}).get(node, np.nan))
+    for g in model["scheme"].generators:
+        rows[f"Генератор {g.node}: Q, Мвар ({g.Q_min:g}…{g.Q_max:g})"] = (
+            nodes.loc[g.node, "Qг, Мвар"], rastr.get("Q_gen", {}).get(g.node, np.nan))
     table = pd.DataFrame(rows, index=["Расчёт", "RastrWin"]).T
     table["Δ"] = table["Расчёт"] - table["RastrWin"]
     return table

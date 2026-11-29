@@ -1,7 +1,8 @@
 """Задание 1. Схема замещения ЭЭС и уравнения её УР.
 Итерационные методы решения систем нелинейных узловых уравнений (СНАУ).
 
-Исходные данные — input/scheme.py (общие с заданием 2).
+Исходные данные — input/scheme.py (общие с заданием 2): элементы схемы —
+объекты, каждый сам добавляет свой вклад в матрицу Y или вектор S.
 Порядок расчёта: данные → матрица Y, вектор S, вектор U0 → решение УУР тремя
 методами (Ньютона, градиентный, Левенберга–Марквардта) → мощности, перетоки,
 токи, баланс → таблица 1 и сравнение с RastrWin3.
@@ -36,18 +37,17 @@ def header(title: str) -> None:
 
 
 # --- 1. Исходные данные ------------------------------------------------------
-data = pf.load_input(INPUT_FILE)
-header(f"1. Исходные данные ({INPUT_FILE.relative_to(HERE.parent)})")
-print(f"Узлы: {list(data['U_NOM'])}; базисный — {data['BASE_NODE']} "
-      f"({data['U_BASE']} кВ, {data['DELTA_BASE']}°)")
-print(f"Генераторы (PV): {data['GENERATORS']}")
-print(f"Нагрузки (PQ):   {data['LOADS']}")
-print(f"Шунты (БСК):     {data['SHUNTS']}")
-print(f"Линий: {len(data['LINES'])}, трансформаторов: {len(data['TRANSFORMERS'])}")
+scheme = pf.load_input(INPUT_FILE)
+header(f"1. Исходные данные — элементы схемы ({INPUT_FILE.relative_to(HERE.parent)})")
+print(f"Базисно-балансирующий узел {scheme.base}: U = {scheme.U_base} кВ, δ = {scheme.delta_base}°")
+for group in (scheme.nodes, scheme.generators, scheme.loads, scheme.shunts,
+              scheme.lines, scheme.transformers):
+    for element in group:
+        print(f"  {element}")
 
 # --- 2. Матрица узловых проводимостей Y (п. 4) -------------------------------
-header("2. Формирование матрицы узловых проводимостей Y, См")
-model = pf.build_model(data, verbose=True)
+header("2. Формирование Y и S: Y = 0, S = 0, затем каждый элемент добавляет свой вклад")
+model = pf.build_model(scheme, verbose=True)
 Y_table = pd.DataFrame(model["Y"], index=model["nodes"], columns=model["nodes"])
 print("\nG = Re Y:")
 print(Y_table.apply(np.real))
@@ -80,7 +80,7 @@ print(f"Система УУР в численном виде — {equations_file
 header(f"5. Решение УУР (ε = {TOL} МВА)")
 results = {}
 for key in pf.core.METHODS:
-    result = pf.solve(data, key, tol=TOL)
+    result = pf.solve(scheme, key, tol=TOL)
     results[result["method"]] = result
     status = "сошёлся" if result["converged"] else "НЕ сошёлся"
     limited = f"; на пределе по Q: {result['q_limited']}" if result["q_limited"] else ""
@@ -114,7 +114,7 @@ excel_sheets = {
     "Баланс": balance, "Таблица 1": table1,
     "Итерации": pd.DataFrame({label: pd.Series(r["history"]) for label, r in results.items()}),
 }
-if "RASTR" in data:
+if scheme.rastr:
     header("8. Разности «расчёт − RastrWin3» по элементам сети")
     deviations = report.deviations(results)
     deviations_percent = report.deviations(results, relative=True)

@@ -63,8 +63,8 @@ RASTR_LIMITS = {
     # "ВИР-1": (P_КС1, P_КС2),
 }
 
-data = pf.load_input(INPUT_FILE)
-model = pf.build_model(data)
+scheme = pf.load_input(INPUT_FILE)
+model = pf.build_model(scheme)
 
 print("Контролируемые сечения:")
 for section in SECTIONS:
@@ -79,7 +79,7 @@ for trajectory in TRAJECTORIES:
 weightings = []
 print(f"\nУтяжеление ({METHOD}, шаг {STEP} → {MIN_STEP} МВт):")
 for trajectory in TRAJECTORIES:
-    result = weighting.weigh(data, trajectory, SECTIONS, method=METHOD, step=STEP,
+    result = weighting.weigh(scheme, trajectory, SECTIONS, method=METHOD, step=STEP,
                              min_step=MIN_STEP)
     weightings.append(result)
     limit = result["limit"]
