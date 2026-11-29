@@ -11,6 +11,10 @@
 где U — линейные напряжения узлов, кВ; S — задающие мощности узлов
 (генерация минус нагрузка), МВА; Y — матрица узловых проводимостей, См.
 Правая часть — задающие токи узлов, умноженные на √3 (кА).
+
+Обозначения в коде:
+    U       — комплексные напряжения узлов;  U_abs — их модули;  δ — углы;
+    *_idx   — индексы узлов (позиции в матрице Y), ny — номера узлов из схемы.
 """
 
 from __future__ import annotations
@@ -31,14 +35,12 @@ SLACK, PQ, PV = "slack", "pq", "pv"
     pv    — генераторный: заданы P и модуль напряжения (генератор с АРВ).
 Подробно — docs/methods.md, раздел 1."""
 
+MICRO = 1e-6   # мкСм → См
+
 _NODE_DEFAULTS = {"name": "", "pn": 0.0, "qn": 0.0, "pg": 0.0, "qg": 0.0,
                   "vzd": np.nan, "delta": 0.0, "gsh": 0.0, "bsh": 0.0,
                   "nsx": 0, "qmin": -np.inf, "qmax": np.inf}
 _BRANCH_DEFAULTS = {"name": "", "g": 0.0, "b": 0.0, "ktr": 0.0}
-
-NODE_COLUMNS = ["ny", "name", "tip", "unom", "pn", "qn", "nsx", "pg", "qg",
-                "vzd", "qmin", "qmax", "delta", "gsh", "bsh"]
-BRANCH_COLUMNS = ["ip", "iq", "name", "r", "x", "g", "b", "ktr"]
 
 
 @dataclass
@@ -46,78 +48,78 @@ class Network:
     """Подготовленная к расчёту схема сети."""
 
     nodes: pd.DataFrame      # таблица узлов (порядок строк = порядок в матрице Y)
-    branches: pd.DataFrame   # таблица ветвей (+ столбцы i, j — индексы узлов)
+    branches: pd.DataFrame   # таблица ветвей (+ i_start, i_end — индексы узлов начала и конца)
     Y: np.ndarray            # матрица узловых проводимостей, См
-    S: np.ndarray            # задающие мощности при U = Uном, МВА
-    U0: np.ndarray           # начальное приближение напряжений, кВ
-    slack: np.ndarray        # индексы базисно-балансирующих узлов
-    pq: np.ndarray           # индексы нагрузочных узлов
-    pv: np.ndarray           # индексы генераторных узлов
+    S_nominal: np.ndarray    # задающие мощности узлов при U = Uном (генерация − нагрузка), МВА
+    U_start: np.ndarray      # начальное приближение напряжений, кВ («плоский старт»)
+    slack_idx: np.ndarray    # индексы базисно-балансирующих узлов
+    pq_idx: np.ndarray       # индексы нагрузочных узлов
+    pv_idx: np.ndarray       # индексы генераторных узлов
 
     def __post_init__(self):
-        nd = self.nodes
-        self.unom = nd["unom"].to_numpy(dtype=float)
-        self.vzd = nd["vzd"].to_numpy(dtype=float)
-        self.Sg = (nd["pg"] + 1j * nd["qg"]).to_numpy()
-        self.Sn = (nd["pn"] + 1j * nd["qn"]).to_numpy()
-        self.cP, self.cQ = loads.coefficients(nd["nsx"].to_numpy())
+        nodes = self.nodes
+        self.U_nom = nodes["unom"].to_numpy(dtype=float)          # номинальные напряжения, кВ
+        self.U_set = nodes["vzd"].to_numpy(dtype=float)           # заданные напряжения, кВ
+        self.S_gen = (nodes["pg"] + 1j * nodes["qg"]).to_numpy()  # генерация, МВА
+        self.S_load_nom = (nodes["pn"] + 1j * nodes["qn"]).to_numpy()  # нагрузка при Uном
+        self.load_coef_P, self.load_coef_Q = loads.coefficients(nodes["nsx"].to_numpy())
 
     @property
-    def n(self) -> int:
+    def n_nodes(self) -> int:
         return len(self.nodes)
 
-    def index(self, ny: int) -> int:
+    def node_index(self, ny: int) -> int:
         """Индекс узла в матрице Y по его номеру ny."""
         return int(self.nodes.index.get_loc(ny))
 
     # --- нагрузка со статическими характеристиками ---------------------------
 
-    def load(self, Vm: np.ndarray) -> np.ndarray:
-        """Мощность нагрузки узлов при напряжениях Vm (кВ) с учётом СХН, МВА."""
-        u = Vm / self.unom
-        return (self.Sn.real * loads.factor(self.cP, u)
-                + 1j * self.Sn.imag * loads.factor(self.cQ, u))
+    def load_power(self, U_abs: np.ndarray) -> np.ndarray:
+        """Мощность нагрузки узлов при модулях напряжений U_abs (кВ) с учётом СХН, МВА."""
+        U_rel = U_abs / self.U_nom
+        return (self.S_load_nom.real * loads.characteristic(self.load_coef_P, U_rel)
+                + 1j * self.S_load_nom.imag * loads.characteristic(self.load_coef_Q, U_rel))
 
-    def S_spec(self, Vm: np.ndarray) -> np.ndarray:
-        """Задающие мощности узлов (генерация − нагрузка) при напряжениях Vm."""
-        return self.Sg - self.load(Vm)
+    def S_specified(self, U_abs: np.ndarray) -> np.ndarray:
+        """Задающие мощности узлов (генерация − нагрузка) при модулях напряжений U_abs."""
+        return self.S_gen - self.load_power(U_abs)
 
-    def dS_spec_dVm(self, Vm: np.ndarray) -> np.ndarray:
-        """Производная задающей мощности по модулю напряжения узла (СХН)."""
-        u = Vm / self.unom
-        return -(self.Sn.real * loads.factor_derivative(self.cP, u)
-                 + 1j * self.Sn.imag * loads.factor_derivative(self.cQ, u)) / self.unom
-
-    @property
-    def has_voltage_dependent_loads(self) -> bool:
-        return bool(np.any(self.dS_spec_dVm(self.unom) != 0))
+    def dS_specified_dU(self, U_abs: np.ndarray) -> np.ndarray:
+        """Производная задающей мощности по модулю напряжения узла (из-за СХН)."""
+        U_rel = U_abs / self.U_nom
+        dP = self.S_load_nom.real * loads.characteristic_derivative(self.load_coef_P, U_rel)
+        dQ = self.S_load_nom.imag * loads.characteristic_derivative(self.load_coef_Q, U_rel)
+        return -(dP + 1j * dQ) / self.U_nom
 
     # --- изменение схемы ------------------------------------------------------
 
     def source_tables(self) -> tuple[pd.DataFrame, pd.DataFrame]:
         """Исходные таблицы узлов и ветвей (копии) — для изменения и пересборки."""
         nodes = self.nodes.reset_index(drop=True).copy()
-        branches = self.branches.drop(columns=["i", "j"]).copy()
+        branches = self.branches.drop(columns=["i_start", "i_end"]).copy()
         return nodes, branches
 
 
-def _branch_admittances(row) -> tuple[complex, complex, complex]:
-    """Продольная проводимость y, поперечная ysh (См) и коэффициент трансформации kt."""
-    z = complex(row.r, row.x)
+def is_transformer(branch) -> bool:
+    return pd.notna(branch.ktr) and branch.ktr != 0
+
+
+def branch_admittances(branch) -> tuple[complex, complex, complex]:
+    """Параметры схемы замещения ветви:
+    продольная проводимость y_series = 1/(r + jx), См;
+    поперечная проводимость y_shunt = g + jb, См;
+    коэффициент трансформации ratio (0 — линия)."""
+    z = complex(branch.r, branch.x)
     if z == 0:
-        raise ValueError(f"Ветвь {row.ip}-{row.iq}: нулевое сопротивление "
+        raise ValueError(f"Ветвь {branch.ip}-{branch.iq}: нулевое сопротивление "
                          "(выключатель) — объедините такие узлы в один.")
-    y = 1 / z
-    ysh = complex(row.g, row.b) * 1e-6
-    kt = row.ktr if pd.notna(row.ktr) and row.ktr != 0 else 0
-    return y, ysh, complex(kt)
+    y_series = 1 / z
+    y_shunt = complex(branch.g, branch.b) * MICRO
+    ratio = complex(branch.ktr) if is_transformer(branch) else 0j
+    return y_series, y_shunt, ratio
 
 
-def is_transformer(row) -> bool:
-    return pd.notna(row.ktr) and row.ktr != 0
-
-
-def admittance_matrix(n: int, branches: pd.DataFrame,
+def admittance_matrix(n_nodes: int, branches: pd.DataFrame,
                       node_shunts: np.ndarray | None = None) -> np.ndarray:
     """Матрица узловых проводимостей Y (n×n, комплексная).
 
@@ -130,22 +132,22 @@ def admittance_matrix(n: int, branches: pd.DataFrame,
     Знак b: b > 0 — ёмкостная проводимость (линии, БСК),
             b < 0 — индуктивная (намагничивание трансформатора, реактор).
     """
-    Y = np.zeros((n, n), dtype=complex)
-    for row in branches.itertuples():
-        i, j = row.i, row.j
-        y, ysh, kt = _branch_admittances(row)
-        if kt == 0:  # линия
-            Y[i, i] += y + ysh / 2
-            Y[j, j] += y + ysh / 2
-            Y[i, j] -= y
-            Y[j, i] -= y
-        else:  # трансформатор
-            Y[i, i] += y + ysh
-            Y[j, j] += y / abs(kt) ** 2
-            Y[i, j] -= y / kt
-            Y[j, i] -= y / np.conj(kt)
+    Y = np.zeros((n_nodes, n_nodes), dtype=complex)
+    for branch in branches.itertuples():
+        i, j = branch.i_start, branch.i_end
+        y_series, y_shunt, ratio = branch_admittances(branch)
+        if ratio == 0:  # линия
+            Y[i, i] += y_series + y_shunt / 2
+            Y[j, j] += y_series + y_shunt / 2
+            Y[i, j] -= y_series
+            Y[j, i] -= y_series
+        else:           # трансформатор
+            Y[i, i] += y_series + y_shunt
+            Y[j, j] += y_series / abs(ratio) ** 2
+            Y[i, j] -= y_series / ratio
+            Y[j, i] -= y_series / np.conj(ratio)
     if node_shunts is not None:
-        Y[np.diag_indices(n)] += node_shunts
+        Y[np.diag_indices(n_nodes)] += node_shunts
     return Y
 
 
@@ -171,18 +173,18 @@ def build_network(nodes: pd.DataFrame, branches: pd.DataFrame) -> Network:
         ktr    — коэффициент трансформации U_iq / U_ip (0 или пусто — линия).
     """
     nodes = nodes.copy()
-    for col, val in _NODE_DEFAULTS.items():
-        if col not in nodes:
-            nodes[col] = val
-        elif col != "vzd":
-            nodes[col] = nodes[col].fillna(val)
+    for column, default in _NODE_DEFAULTS.items():
+        if column not in nodes:
+            nodes[column] = default
+        elif column != "vzd":
+            nodes[column] = nodes[column].fillna(default)
     nodes["name"] = nodes["name"].astype(str)
     nodes["tip"] = nodes["tip"].str.lower().str.strip()
-    bad = set(nodes["tip"]) - {SLACK, PQ, PV}
-    if bad:
-        raise ValueError(f"Неизвестные типы узлов: {bad}")
-    float_cols = ["unom", "pn", "qn", "pg", "qg", "vzd", "delta", "gsh", "bsh", "qmin", "qmax"]
-    nodes[float_cols] = nodes[float_cols].astype(float)
+    unknown_types = set(nodes["tip"]) - {SLACK, PQ, PV}
+    if unknown_types:
+        raise ValueError(f"Неизвестные типы узлов: {unknown_types}")
+    numeric_columns = ["unom", "pn", "qn", "pg", "qg", "vzd", "delta", "gsh", "bsh", "qmin", "qmax"]
+    nodes[numeric_columns] = nodes[numeric_columns].astype(float)
     nodes["vzd"] = nodes["vzd"].fillna(nodes["unom"])
     nodes["nsx"] = nodes["nsx"].astype(int)
     nodes = nodes.set_index("ny", drop=False)
@@ -191,35 +193,37 @@ def build_network(nodes: pd.DataFrame, branches: pd.DataFrame) -> Network:
         raise ValueError("Номера узлов ny повторяются")
 
     branches = branches.reset_index(drop=True).copy()
-    for col, val in _BRANCH_DEFAULTS.items():
-        if col not in branches:
-            branches[col] = val
-        branches[col] = branches[col].fillna(val)
+    for column, default in _BRANCH_DEFAULTS.items():
+        if column not in branches:
+            branches[column] = default
+        branches[column] = branches[column].fillna(default)
     branches[["r", "x", "g", "b", "ktr"]] = branches[["r", "x", "g", "b", "ktr"]].astype(float)
     branches["name"] = branches["name"].astype(str)
     try:
-        branches["i"] = [nodes.index.get_loc(v) for v in branches["ip"]]
-        branches["j"] = [nodes.index.get_loc(v) for v in branches["iq"]]
-    except KeyError as e:
-        raise ValueError(f"Ветвь ссылается на несуществующий узел {e}") from None
+        branches["i_start"] = [nodes.index.get_loc(ny) for ny in branches["ip"]]
+        branches["i_end"] = [nodes.index.get_loc(ny) for ny in branches["iq"]]
+    except KeyError as missing_node:
+        raise ValueError(f"Ветвь ссылается на несуществующий узел {missing_node}") from None
 
-    n = len(nodes)
-    shunts = (nodes["gsh"].to_numpy() + 1j * nodes["bsh"].to_numpy()) * 1e-6
-    Y = admittance_matrix(n, branches, shunts)
+    n_nodes = len(nodes)
+    node_shunts = (nodes["gsh"].to_numpy() + 1j * nodes["bsh"].to_numpy()) * MICRO
+    Y = admittance_matrix(n_nodes, branches, node_shunts)
 
-    S = (nodes["pg"] - nodes["pn"]).to_numpy() + 1j * (nodes["qg"] - nodes["qn"]).to_numpy()
+    S_nominal = ((nodes["pg"] - nodes["pn"]).to_numpy()
+                 + 1j * (nodes["qg"] - nodes["qn"]).to_numpy())
 
-    tip = nodes["tip"].to_numpy()
-    slack = np.flatnonzero(tip == SLACK)
-    pq = np.flatnonzero(tip == PQ)
-    pv = np.flatnonzero(tip == PV)
-    if len(slack) == 0:
+    node_types = nodes["tip"].to_numpy()
+    slack_idx = np.flatnonzero(node_types == SLACK)
+    pq_idx = np.flatnonzero(node_types == PQ)
+    pv_idx = np.flatnonzero(node_types == PV)
+    if len(slack_idx) == 0:
         raise ValueError("В схеме нет базисно-балансирующего узла (tip='slack')")
 
     # «Плоский» старт: U = Uном для нагрузочных узлов, U = Uзад для остальных
-    U0 = nodes["unom"].to_numpy(dtype=complex)
-    fixed = np.concatenate([slack, pv])
-    U0[fixed] = nodes["vzd"].to_numpy()[fixed]
-    U0[slack] = U0[slack] * np.exp(1j * np.deg2rad(nodes["delta"].to_numpy()[slack]))
+    U_start = nodes["unom"].to_numpy(dtype=complex)
+    fixed_voltage_idx = np.concatenate([slack_idx, pv_idx])
+    U_start[fixed_voltage_idx] = nodes["vzd"].to_numpy()[fixed_voltage_idx]
+    slack_angle = np.deg2rad(nodes["delta"].to_numpy()[slack_idx])
+    U_start[slack_idx] = U_start[slack_idx] * np.exp(1j * slack_angle)
 
-    return Network(nodes, branches, Y, S, U0, slack, pq, pv)
+    return Network(nodes, branches, Y, S_nominal, U_start, slack_idx, pq_idx, pv_idx)

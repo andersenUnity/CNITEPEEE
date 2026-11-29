@@ -1,13 +1,12 @@
 """Тесты общей части на схеме-примере data/example: СХН, пределы Q, отчёты."""
 
 import numpy as np
-import pandas as pd
 import pytest
 
 import powerflow as pf
 from powerflow import report
 from powerflow.io import EXAMPLE_SCHEME as EXAMPLE
-from powerflow.solvers import _PolarState
+from powerflow.solvers import _PolarUnknowns
 
 
 @pytest.fixture(scope="module")
@@ -23,89 +22,92 @@ def net_actual():
 
 
 @pytest.fixture(scope="module")
-def ref(net):
+def reference(net):
+    """Эталонный режим: метод Ньютона с высокой точностью."""
     return pf.solve(net, "newton", tol=1e-9)
 
 
 def test_scheme_meets_assignment(net):
     """Требования методички к схеме (docs/assignment.md, общие указания)."""
-    nd, br = net.nodes, net.branches
-    assert net.n >= 5 and len(br) >= 7
-    assert (nd["tip"] != "pq").sum() >= 2                       # генераторные узлы
-    assert ((nd["pn"] > 0) & (nd["tip"] == "pq")).sum() >= 3    # нагрузочные узлы
-    assert (br["ktr"] != 0).sum() >= 2                           # трансформаторы
-    assert (nd["bsh"] > 0).sum() >= 1                            # компенсация Q
-    assert (nd.loc[nd["pn"] > 0, "nsx"] > 0).all()               # СХН у нагрузок
-    assert len(net.slack) == 1
+    nodes, branches = net.nodes, net.branches
+    assert net.n_nodes >= 5 and len(branches) >= 7
+    assert (nodes["tip"] != "pq").sum() >= 2                          # генераторные узлы
+    assert ((nodes["pn"] > 0) & (nodes["tip"] == "pq")).sum() >= 3    # нагрузочные узлы
+    assert (branches["ktr"] != 0).sum() >= 2                          # трансформаторы
+    assert (nodes["bsh"] > 0).sum() >= 1                              # компенсация Q
+    assert (nodes.loc[nodes["pn"] > 0, "nsx"] > 0).all()              # СХН у нагрузок
+    assert len(net.slack_idx) == 1
 
 
 @pytest.mark.parametrize("name", list(pf.METHODS))
-def test_all_methods_on_scheme(net, ref, name):
-    res = pf.solve(net, name)
-    assert res.converged
-    assert np.allclose(res.U, ref.U, atol=5e-3)
+def test_all_methods_on_scheme(net, reference, name):
+    result = pf.solve(net, name)
+    assert result.converged
+    assert np.allclose(result.U, reference.U, atol=5e-3)
 
 
-def test_jacobian_with_load_characteristics(net, ref):
-    """Аналитическая матрица Якоби (с СХН) совпадает с численной."""
-    st = _PolarState(net, ref.U * 1.01)
-    J = st.jacobian()
-    x0 = np.concatenate([st.Va[st.pvpq], st.Vm[st.pq]])
-    w0, h = st.mismatch(), 1e-6
-    Jn = np.zeros_like(J)
-    for k in range(len(x0)):
-        dx = np.zeros_like(x0)
-        dx[k] = h
-        st.apply(dx)
-        Jn[:, k] = (st.mismatch() - w0) / h
-        st.apply(-dx)
-    assert np.allclose(J, Jn, rtol=1e-4, atol=1e-3)
+def test_jacobian_with_load_characteristics(net, reference):
+    """Аналитическая матрица Якоби (с СХН) совпадает с численной (конечные разности)."""
+    unknowns = _PolarUnknowns(net, reference.U * 1.01)
+    J = unknowns.jacobian()
+    n_unknowns = J.shape[1]
+    f_base, increment = unknowns.residuals(), 1e-6
+    J_numeric = np.zeros_like(J)
+    for column in range(n_unknowns):
+        dx = np.zeros(n_unknowns)
+        dx[column] = increment
+        unknowns.step(dx)
+        J_numeric[:, column] = (unknowns.residuals() - f_base) / increment
+        unknowns.step(-dx)
+    assert np.allclose(J, J_numeric, rtol=1e-4, atol=1e-3)
 
 
-def test_load_characteristics(net, ref):
+def test_load_characteristics(net, reference):
     """При U ≠ Uном нагрузка отличается от номинальной; при U = Uном — равна."""
-    assert np.allclose(net.load(net.unom), net.Sn)
-    Sl = ref.S_load
-    i = net.index(6)
-    assert abs(ref.U[i]) < net.unom[i] * 1.05
-    assert not np.isclose(Sl[i], net.Sn[i])
+    assert np.allclose(net.load_power(net.U_nom), net.S_load_nom)
+    i = net.node_index(6)
+    assert abs(reference.U[i]) < net.U_nom[i] * 1.05
+    assert not np.isclose(reference.S_load[i], net.S_load_nom[i])
 
 
-def test_power_balance(ref):
-    bal = report.power_balance(ref)
-    assert abs(bal.loc["Небаланс", "P, МВт"]) < 1e-6
-    assert abs(bal.loc["Небаланс", "Q, Мвар"]) < 1e-6
+def test_power_balance(reference):
+    balance = report.power_balance(reference)
+    assert abs(balance.loc["Небаланс", "P, МВт"]) < 1e-6
+    assert abs(balance.loc["Небаланс", "Q, Мвар"]) < 1e-6
 
 
 def test_q_limits(net):
     nodes, branches = net.source_tables()
     nodes.loc[nodes["ny"] == 7, "qmax"] = 30.0
-    res = pf.solve(pf.build_network(nodes, branches), "newton")
-    assert res.converged and res.q_limited == [7]
-    i = res.network.index(7)
-    assert np.isclose(res.S_gen[i].imag, 30.0, atol=1e-4)
-    assert abs(res.U[i]) < 15.75        # напряжение не удержано
-    free = pf.solve(pf.build_network(nodes, branches), "newton", q_limits=False)
-    assert free.S_gen[i].imag > 30
+    limited = pf.solve(pf.build_network(nodes, branches), "newton")
+    assert limited.converged and limited.q_limited_nodes == [7]
+    i = limited.network.node_index(7)
+    assert np.isclose(limited.S_gen[i].imag, 30.0, atol=1e-4)
+    assert abs(limited.U[i]) < 15.75        # напряжение не удержано
+    unlimited = pf.solve(pf.build_network(nodes, branches), "newton", q_limits=False)
+    assert unlimited.S_gen[i].imag > 30
 
 
-def test_table1(net, ref, tmp_path):
-    t = report.comparison_table({"Ньютон": ref, "Градиентный": pf.solve(net, "gradient")})
-    assert len(t) == len(net.branches) + 3                 # ветви + 3 нагрузки
-    assert set(t.columns.get_level_values(0)) == {"Ньютон", "Градиентный"}
-    p = report.rastr_template(net, tmp_path / "r.csv")
-    r = report.read_rastr(p)
-    r[["I", "P", "Q", "U"]] = report.element_table(ref)[["I, А", "P, МВт", "Q, Мвар", "U, кВ"]].to_numpy()
-    assert np.allclose(report.deviation_table(ref, r).to_numpy(), 0, atol=1e-9)
-    assert "RastrWin" in report.comparison_table({"Ньютон": ref}, r).columns.get_level_values(0)
+def test_table1(net, reference, tmp_path):
+    table1 = report.comparison_table({"Ньютон": reference,
+                                      "Градиентный": pf.solve(net, "gradient")})
+    assert len(table1) == len(net.branches) + 3                 # ветви + 3 нагрузки
+    assert set(table1.columns.get_level_values(0)) == {"Ньютон", "Градиентный"}
+    template = report.rastr_template(net, tmp_path / "rastr.csv")
+    rastr = report.read_rastr(template)
+    calculated = report.element_table(reference)[["I, А", "P, МВт", "Q, Мвар", "U, кВ"]]
+    rastr[["I", "P", "Q", "U"]] = calculated.to_numpy()
+    assert np.allclose(report.deviation_table(reference, rastr).to_numpy(), 0, atol=1e-9)
+    columns = report.comparison_table({"Ньютон": reference}, rastr).columns
+    assert "RastrWin" in columns.get_level_values(0)
 
 
 def test_uur_equations(net):
     text = report.uur_equations(net)
-    for i in net.pq:
+    for i in net.pq_idx:
         ny = net.nodes["ny"].iloc[i]
         assert f"P{ny}:" in text and f"Q{ny}:" in text
-    for i in net.pv:
+    for i in net.pv_idx:
         ny = net.nodes["ny"].iloc[i]
         assert f"P{ny}:" in text and f"Q{ny}:" not in text
 
@@ -117,51 +119,50 @@ def test_sections(net):
         pf.Section("нет ветви", [(1, 6)]).split(net)
 
 
-def test_section_flow_direction(net, ref):
-    fwd = pf.Section("a", [(1, 3)]).flow(ref)
-    back = pf.Section("b", [(3, 1)]).flow(ref)
-    assert fwd > 0 and back < 0
-    assert fwd + back == pytest.approx(ref.branch_table().loc[1, "dP, МВт"])
+def test_section_flow_direction(net, reference):
+    forward = pf.Section("a", [(1, 3)]).flow(reference)
+    backward = pf.Section("b", [(3, 1)]).flow(reference)
+    assert forward > 0 and backward < 0
+    assert forward + backward == pytest.approx(reference.branch_table().loc[1, "dP, МВт"])
 
 
 def test_weighting_finds_limit(net):
-    ks = [pf.Section("КС1", [(1, 3), (2, 3)]), pf.Section("КС2", [(4, 6), (5, 6)])]
-    traj = pf.Trajectory("ВИР", dpn={6: 1})
-    w = pf.weigh(net, traj, ks, step=10, min_step=0.05)
-    t_lim = w.limit["t"]
-    assert 50 < t_lim < 1000
-    assert w.points["КС2"].is_monotonic_increasing
+    sections = [pf.Section("КС1", [(1, 3), (2, 3)]), pf.Section("КС2", [(4, 6), (5, 6)])]
+    trajectory = pf.Trajectory("ВИР", dP_load={6: 1})
+    weighting = pf.weigh(net, trajectory, sections, step=10, min_step=0.05)
+    t_limit = weighting.limit["t"]
+    assert 50 < t_limit < 1000
+    assert weighting.points["КС2"].is_monotonic_increasing
     # чуть дальше предела режим не рассчитывается
-    beyond = pf.solve(traj.apply(net, t_lim + 1.0), U0=w.limit_result.U)
-    assert not beyond.converged or np.abs(beyond.U).min() < 0.5 * net.unom.min()
+    beyond = pf.solve(trajectory.apply(net, t_limit + 1.0), U_start=weighting.limit_result.U)
+    assert not beyond.converged or np.abs(beyond.U).min() < 0.5 * net.U_nom.min()
 
 
 # --- чтение трёх CSV из RastrWin3 ------------------------------------------
 
 
-def test_actual_generation_matches_regulated(net, net_actual, ref):
+def test_actual_generation_matches_regulated(net, net_actual, reference):
     """С фактической генерацией из RastrWin3 режим тот же, что с АРВ:
     генераторы выходят на заданное напряжение, мощность БУ совпадает."""
-    assert len(net_actual.pv) == 0
+    assert len(net_actual.pv_idx) == 0
     for name in pf.METHODS:
-        res = pf.solve(net_actual, name)
-        assert res.converged, name
-        assert np.allclose(res.U, ref.U, atol=0.01), name
-    res = pf.solve(net_actual)
-    chk = report.slack_check(res)
-    assert abs(chk["ΔP, МВт"]).max() < 0.05 and abs(chk["ΔQ, Мвар"]).max() < 0.05
+        result = pf.solve(net_actual, name)
+        assert result.converged, name
+        assert np.allclose(result.U, reference.U, atol=0.01), name
+    slack = report.slack_check(pf.solve(net_actual))
+    assert abs(slack["ΔP, МВт"]).max() < 0.05 and abs(slack["ΔQ, Мвар"]).max() < 0.05
 
 
 def test_rastr_sign_convention(net):
     """В файлах — знаки RastrWin3 (линии B < 0, трансформаторы B > 0, БСК Bш < 0);
     в расчёте — аналитические (ёмкостная +, индуктивная −)."""
-    br = net.branches.set_index("name")
-    assert br.loc["Л-1", "b"] == 264 and br.loc["АТ-1", "b"] == -18.9
+    branches = net.branches.set_index("name")
+    assert branches.loc["Л-1", "b"] == 264 and branches.loc["АТ-1", "b"] == -18.9
     assert net.nodes.set_index("ny").loc[4, "bsh"] == 2066
 
 
-def _write(path, text, enc="utf-8"):
-    path.write_bytes(text.encode(enc))
+def _write(path, text, encoding="utf-8"):
+    path.write_bytes(text.encode(encoding))
     return path
 
 
@@ -181,10 +182,10 @@ def test_read_rastr_field_names_and_formats(tmp_path):
     assert len(net.branches) == 1                     # отключённая ветвь исключена
     assert net.branches["b"].iloc[0] == 50            # знак перевёрнут
     assert net.nodes["bsh"].iloc[1] == 100
-    assert net.Sn[1] == 20 + 10j                       # нагрузки узла просуммированы
-    r = report.rastr_results(net)
-    assert r.loc["Л-1", "I"] == 113 and r.loc["Л-1", "U"] == 115
-    assert np.isclose(r.loc["Нагрузка 2 (ПС)", "U"], 110.5)
+    assert net.S_load_nom[1] == 20 + 10j               # нагрузки узла просуммированы
+    rastr = report.rastr_results(net)
+    assert rastr.loc["Л-1", "I"] == 113 and rastr.loc["Л-1", "U"] == 115
+    assert np.isclose(rastr.loc["Нагрузка 2 (ПС)", "U"], 110.5)
     assert pf.solve(net).converged
 
 
@@ -193,7 +194,7 @@ def test_read_semicolon_decimal_comma(tmp_path):
            "\ufeffО;Тип;Номер;U_ном;P_н;Q_н;V_зд\n0;База;1;10,5;;;10,5\n0;Нагр;2;10;1,5;0,7;\n")
     _write(tmp_path / "branches.csv", "О;Тип;N_нач;N_кон;R;X;B;Кт/r\n0;ЛЭП;1;2;0,5;0,8;;\n")
     net = pf.load_scheme(tmp_path)                    # без loads.csv — нагрузка из узлов
-    assert net.unom[0] == 10.5 and net.Sn[1] == 1.5 + 0.7j
+    assert net.U_nom[0] == 10.5 and net.S_load_nom[1] == 1.5 + 0.7j
     assert pf.solve(net).converged
 
 
@@ -212,23 +213,23 @@ def test_rastr_results_from_export(net_actual):
     сравнение берётся из тех же файлов, отклонения — в пределах округления."""
     rastr = report.rastr_results(net_actual)
     assert rastr is not None and rastr.attrs["current"] == "max"
-    results = {m: pf.solve(net_actual, m) for m in pf.METHODS}
-    acc = report.accuracy_summary(results, rastr)
-    assert (acc["max|ΔU, кВ|"] < 0.01).all()
-    assert (acc["max|ΔP, МВт|"] < 0.01).all() and (acc["max|ΔQ, Мвар|"] < 0.02).all()
-    assert (acc["max|ΔI, А|"] < 0.6).all()                 # I max округлён до 1 А
-    dev = report.deviation_table(results, rastr)
-    assert set(dev.columns.get_level_values(0)) == set(pf.METHODS)
+    results = {name: pf.solve(net_actual, name) for name in pf.METHODS}
+    accuracy = report.accuracy_summary(results, rastr)
+    assert (accuracy["max|ΔU, кВ|"] < 0.01).all()
+    assert (accuracy["max|ΔP, МВт|"] < 0.01).all() and (accuracy["max|ΔQ, Мвар|"] < 0.02).all()
+    assert (accuracy["max|ΔI, А|"] < 0.6).all()                 # I max округлён до 1 А
+    deviations = report.deviation_table(results, rastr)
+    assert set(deviations.columns.get_level_values(0)) == set(pf.METHODS)
 
 
 def test_node_and_flow_comparison(net_actual):
-    res = pf.solve(net_actual)
-    nodes = report.node_comparison({"Ньютон": res})
+    result = pf.solve(net_actual)
+    nodes = report.node_comparison({"Ньютон": result})
     assert nodes[("Ньютон", "ΔU, кВ")].abs().max() < 0.01
     assert nodes[("Ньютон", "Δδ, град")].abs().max() < 0.01
-    flows = report.flow_comparison(res)
-    for c in ("Pнач, МВт", "Qнач, Мвар", "Pкон, МВт", "Qкон, Мвар"):
-        assert flows[(c, "Δ")].abs().max() < 0.01, c
+    flows = report.flow_comparison(result)
+    for column in ("Pнач, МВт", "Qнач, Мвар", "Pкон, МВт", "Qкон, Мвар"):
+        assert flows[(column, "Δ")].abs().max() < 0.01, column
     assert len(flows) == len(net_actual.branches)
 
 
@@ -246,7 +247,7 @@ def test_read_headerless_rastr_export(tmp_path):
     net = pf.load_scheme(tmp_path)
     assert list(net.nodes["tip"]) == ["slack", "pq", "pq"]      # Ген → фактическая генерация
     assert net.nodes["bsh"].iloc[2] == 150 and net.branches["b"].tolist() == [100, -10]
-    assert net.Sn[2] == 40 + 19j and net.nodes["nsx"].iloc[2] == 1
+    assert net.S_load_nom[2] == 40 + 19j and net.nodes["nsx"].iloc[2] == 1
     assert pf.solve(net).converged
 
 

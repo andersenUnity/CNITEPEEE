@@ -25,29 +25,30 @@ from __future__ import annotations
 import numpy as np
 
 LOAD_CHARACTERISTICS: dict[int, tuple[tuple[float, float, float], tuple[float, float, float]]] = {
-    # nsx: ((a0, a1, a2) для P, (b0, b1, b2) для Q)
+    # номер СХН: ((a0, a1, a2) для P, (b0, b1, b2) для Q)
     0: ((1.0, 0.0, 0.0), (1.0, 0.0, 0.0)),
     1: ((0.83, -0.30, 0.47), (3.7, -7.0, 4.3)),
     2: ((0.83, -0.30, 0.47), (4.9, -10.1, 6.2)),
 }
 
 
-def coefficients(nsx: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Матрицы коэффициентов (n×3) для P и Q по номерам СХН узлов."""
+def coefficients(characteristic_numbers: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Коэффициенты СХН узлов: две матрицы (число узлов × 3) — для P и для Q."""
     try:
-        a = np.array([LOAD_CHARACTERISTICS[int(k)][0] for k in nsx], dtype=float)
-        b = np.array([LOAD_CHARACTERISTICS[int(k)][1] for k in nsx], dtype=float)
-    except KeyError as e:
-        raise ValueError(f"Неизвестный номер СХН {e}. Добавьте его в "
+        coef_P = [LOAD_CHARACTERISTICS[int(number)][0] for number in characteristic_numbers]
+        coef_Q = [LOAD_CHARACTERISTICS[int(number)][1] for number in characteristic_numbers]
+    except KeyError as error:
+        raise ValueError(f"Неизвестный номер СХН {error}. Добавьте его в "
                          "powerflow.loads.LOAD_CHARACTERISTICS") from None
-    return a.reshape(-1, 3), b.reshape(-1, 3)
+    return (np.array(coef_P, dtype=float).reshape(-1, 3),
+            np.array(coef_Q, dtype=float).reshape(-1, 3))
 
 
-def factor(c: np.ndarray, u: np.ndarray) -> np.ndarray:
-    """Множитель СХН: c0 + c1·u + c2·u²."""
-    return c[:, 0] + c[:, 1] * u + c[:, 2] * u ** 2
+def characteristic(coef: np.ndarray, U_rel: np.ndarray) -> np.ndarray:
+    """Значение СХН в долях от номинальной нагрузки: c0 + c1·u + c2·u²."""
+    return coef[:, 0] + coef[:, 1] * U_rel + coef[:, 2] * U_rel ** 2
 
 
-def factor_derivative(c: np.ndarray, u: np.ndarray) -> np.ndarray:
-    """Производная множителя СХН по u: c1 + 2·c2·u."""
-    return c[:, 1] + 2 * c[:, 2] * u
+def characteristic_derivative(coef: np.ndarray, U_rel: np.ndarray) -> np.ndarray:
+    """Производная СХН по относительному напряжению u: c1 + 2·c2·u."""
+    return coef[:, 1] + 2 * coef[:, 2] * U_rel

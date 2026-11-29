@@ -37,21 +37,21 @@ def test_line_two_nodes():
 
 @pytest.mark.parametrize("name", list(pf.METHODS))
 def test_methods_converge_to_same_solution(net, name):
-    ref = pf.newton(net, tol=1e-9)
-    res = pf.METHODS[name](net, tol=1e-7)
-    assert res.converged
-    assert np.allclose(res.U, ref.U, atol=1e-4)
+    reference = pf.newton(net, tol=1e-9)
+    result = pf.METHODS[name](net, tol=1e-7)
+    assert result.converged
+    assert np.allclose(result.U, reference.U, atol=1e-4)
 
 
 def test_power_balance(net):
-    res = pf.newton(net, tol=1e-9)
-    S = res.S
+    result = pf.newton(net, tol=1e-9)
+    S_injected = result.S_injected
     # в нагрузочных узлах расчётная мощность равна заданной
-    assert np.allclose(S[net.pq], net.S[net.pq], atol=1e-6)
-    # потери = сумма потерь по ветвям
-    br = res.branch_table()
-    assert np.isclose(S.sum().real, br["dP, МВт"].sum())
-    assert np.isclose(S.sum().imag, br["dQ, Мвар"].sum())
+    assert np.allclose(S_injected[net.pq_idx], net.S_nominal[net.pq_idx], atol=1e-6)
+    # сумма мощностей узлов = сумма потерь по ветвям
+    branches = result.branch_table()
+    assert np.isclose(S_injected.sum().real, branches["dP, МВт"].sum())
+    assert np.isclose(S_injected.sum().imag, branches["dQ, Мвар"].sum())
 
 
 def test_pv_node():
@@ -64,13 +64,13 @@ def test_pv_node():
         (1, 3, 10.0, 20.0), (2, 3, 8.0, 16.0), (1, 2, 12.0, 24.0),
     ], columns=["ip", "iq", "r", "x"])
     net = pf.build_network(nodes, branches)
-    ref = pf.newton(net, tol=1e-9)
-    assert ref.converged
-    assert np.isclose(abs(ref.U[1]), 112.0)
+    reference = pf.newton(net, tol=1e-9)
+    assert reference.converged
+    assert np.isclose(abs(reference.U[1]), 112.0)
     for name in ("gradient", "levenberg_marquardt"):
-        res = pf.METHODS[name](net, tol=1e-8)
-        assert res.converged, name
-        assert np.allclose(res.U, ref.U, atol=1e-4), name
+        result = pf.METHODS[name](net, tol=1e-8)
+        assert result.converged, name
+        assert np.allclose(result.U, reference.U, atol=1e-4), name
 
 
 def test_only_three_methods():
@@ -81,9 +81,9 @@ def test_default_tolerance(net):
     """ε = 0,001: итерации заканчиваются, когда max|f| < 0,001 МВА."""
     assert pf.EPS == 0.001
     for name, method in pf.METHODS.items():
-        res = method(net)
-        assert res.history[-1] < 0.001, name
-        assert res.iterations == 0 or res.history[-2] >= 0.001, name
+        result = method(net)
+        assert result.residuals[-1] < 0.001, name
+        assert result.iterations == 0 or result.residuals[-2] >= 0.001, name
 
 
 def test_gradient_slower_than_newton(net):
@@ -94,21 +94,22 @@ def test_gradient_slower_than_newton(net):
 def test_levenberg_marquardt_from_bad_start(net):
     """Л–М сходится и из плохого начального приближения (U = 0.7·Uном).
     Напряжение базисно-балансирующего узла не меняется — оно задано."""
-    U0 = net.U0.copy()
-    U0[net.pq] *= 0.7
-    res = pf.levenberg_marquardt(net, U0=U0, tol=1e-8)
-    assert res.converged
-    assert np.allclose(res.U, pf.newton(net, tol=1e-9).U, atol=1e-4)
+    U_bad_start = net.U_start.copy()
+    U_bad_start[net.pq_idx] *= 0.7
+    result = pf.levenberg_marquardt(net, U_start=U_bad_start, tol=1e-8)
+    assert result.converged
+    assert np.allclose(result.U, pf.newton(net, tol=1e-9).U, atol=1e-4)
 
 
 def test_infeasible_mode(net):
     """Режим не существует (перегрузка трансформатора): Ньютон расходится,
     градиентный и Л–М сходятся к одному минимуму Φ > 0."""
-    nodes = net.nodes.reset_index(drop=True)
+    nodes, branches = net.source_tables()
     nodes[["pn", "qn"]] *= 3
-    heavy = pf.build_network(nodes, net.branches)
+    heavy = pf.build_network(nodes, branches)
     assert not pf.newton(heavy).converged
-    gr, lm = pf.gradient(heavy), pf.levenberg_marquardt(heavy)
-    assert not gr.converged and not lm.converged
-    assert gr.history[-1] > 1 and lm.history[-1] > 1
-    assert np.allclose(gr.U, lm.U, atol=0.1)
+    gradient_result = pf.gradient(heavy)
+    marquardt_result = pf.levenberg_marquardt(heavy)
+    assert not gradient_result.converged and not marquardt_result.converged
+    assert gradient_result.residuals[-1] > 1 and marquardt_result.residuals[-1] > 1
+    assert np.allclose(gradient_result.U, marquardt_result.U, atol=0.1)

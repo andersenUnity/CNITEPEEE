@@ -43,135 +43,142 @@ class Section:
     name: str
     branches: list[tuple[int, int]]
 
-    def _match(self, net: Network) -> list[tuple[int, int]]:
-        """(номер строки ветви, знак) для каждой связи КС."""
-        found = []
-        pairs = list(zip(net.branches["ip"], net.branches["iq"]))
-        for a, b in self.branches:
-            hits = [(k, +1) for k, p in enumerate(pairs) if p == (a, b)]
-            hits += [(k, -1) for k, p in enumerate(pairs) if p == (b, a)]
-            if not hits:
-                raise ValueError(f"{self.name}: нет ветви {a}-{b}")
-            found += hits          # параллельные ветви входят все
-        return found
+    def _branch_rows(self, net: Network) -> list[tuple[int, int]]:
+        """Для каждой связи КС: (номер строки в таблице ветвей, направление).
+        Направление +1 — связь задана так же, как ветвь (ip → iq), −1 — наоборот."""
+        rows = []
+        ends = list(zip(net.branches["ip"], net.branches["iq"]))
+        for node_from, node_to in self.branches:
+            matches = [(row, +1) for row, pair in enumerate(ends) if pair == (node_from, node_to)]
+            matches += [(row, -1) for row, pair in enumerate(ends) if pair == (node_to, node_from)]
+            if not matches:
+                raise ValueError(f"{self.name}: нет ветви {node_from}-{node_to}")
+            rows += matches          # параллельные ветви входят все
+        return rows
 
-    def flow(self, res: PowerFlowResult) -> float:
+    def flow(self, result: PowerFlowResult) -> float:
         """Переток активной мощности в КС, МВт (в начале связей по направлению)."""
-        flows = res.branch_flows()
+        flows = result.branch_flows()
         total = 0.0
-        for k, sign in self._match(res.network):
-            f = flows[k]
-            total += f["Sij"].real if sign > 0 else f["Sji"].real
+        for row, direction in self._branch_rows(result.network):
+            branch_flow = flows[row]
+            total += (branch_flow["S_start"] if direction > 0 else branch_flow["S_end"]).real
         return total
 
     def split(self, net: Network) -> tuple[list[int], list[int]] | None:
         """Части схемы после отключения связей КС; None, если КС не полное."""
-        cut = {k for k, _ in self._match(net)}
-        keep = [k for k in range(len(net.branches)) if k not in cut]
-        br = net.branches.iloc[keep]
-        g = coo_matrix((np.ones(len(br)), (br["i"], br["j"])), shape=(net.n, net.n))
-        ncomp, labels = connected_components(g, directed=False)
-        if ncomp != 2:
+        cut_rows = {row for row, _ in self._branch_rows(net)}
+        remaining = net.branches.iloc[[row for row in range(len(net.branches))
+                                       if row not in cut_rows]]
+        graph = coo_matrix((np.ones(len(remaining)), (remaining["i_start"], remaining["i_end"])),
+                           shape=(net.n_nodes, net.n_nodes))
+        n_parts, part_of_node = connected_components(graph, directed=False)
+        if n_parts != 2:
             return None
-        ny = net.nodes["ny"].to_numpy()
-        return sorted(ny[labels == 0].tolist()), sorted(ny[labels == 1].tolist())
+        node_numbers = net.nodes["ny"].to_numpy()
+        return (sorted(node_numbers[part_of_node == 0].tolist()),
+                sorted(node_numbers[part_of_node == 1].tolist()))
 
     def describe(self, net: Network) -> str:
-        names = []
-        for k, _ in self._match(net):
-            br = net.branches.iloc[k]
-            names.append(f"{br['ip']}-{br['iq']}" + (f" ({br['name']})" if br["name"] else ""))
+        links = []
+        for row, _ in self._branch_rows(net):
+            branch = net.branches.iloc[row]
+            links.append(f"{branch['ip']}-{branch['iq']}"
+                         + (f" ({branch['name']})" if branch["name"] else ""))
         parts = self.split(net)
-        s = f"{self.name}: связи {', '.join(names)}"
+        text = f"{self.name}: связи {', '.join(links)}"
         if parts is None:
-            return s + " — сечение НЕ полное!"
-        return s + f"; делит схему на узлы {parts[0]} и {parts[1]}"
+            return text + " — сечение НЕ полное!"
+        return text + f"; делит схему на узлы {parts[0]} и {parts[1]}"
 
 
 @dataclass
 class Trajectory:
     """Вектор изменения режима (ВИР).
 
-    dpg — приращения генерации {ny: МВт на единицу t};
-    dpn — приращения нагрузки  {ny: МВт на единицу t};
+    dP_gen  — приращения генерации {номер узла: МВт на единицу t};
+    dP_load — приращения нагрузки  {номер узла: МВт на единицу t};
     keep_tg — менять Qн пропорционально Pн (tg φ нагрузки постоянен).
     """
 
     name: str
-    dpg: dict[int, float] = field(default_factory=dict)
-    dpn: dict[int, float] = field(default_factory=dict)
+    dP_gen: dict[int, float] = field(default_factory=dict)
+    dP_load: dict[int, float] = field(default_factory=dict)
     keep_tg: bool = True
     description: str = ""
 
     def apply(self, net: Network, t: float) -> Network:
         """Сеть в точке t траектории утяжеления."""
         nodes, branches = net.source_tables()
-        idx = {ny: k for k, ny in enumerate(nodes["ny"])}
-        for ny, d in self.dpg.items():
-            nodes.loc[idx[ny], "pg"] += t * d
-        for ny, d in self.dpn.items():
-            k = idx[ny]
-            p0, q0 = nodes.loc[k, "pn"], nodes.loc[k, "qn"]
-            nodes.loc[k, "pn"] = p0 + t * d
-            if self.keep_tg and p0:
-                nodes.loc[k, "qn"] = q0 * (p0 + t * d) / p0
+        row_of_node = {ny: row for row, ny in enumerate(nodes["ny"])}
+        for ny, increment in self.dP_gen.items():
+            nodes.loc[row_of_node[ny], "pg"] += t * increment
+        for ny, increment in self.dP_load.items():
+            row = row_of_node[ny]
+            P_load_0, Q_load_0 = nodes.loc[row, "pn"], nodes.loc[row, "qn"]
+            P_load_t = P_load_0 + t * increment
+            nodes.loc[row, "pn"] = P_load_t
+            if self.keep_tg and P_load_0:
+                nodes.loc[row, "qn"] = Q_load_0 * P_load_t / P_load_0
         return build_network(nodes, branches)
 
     def describe(self) -> str:
-        parts = [f"Pг{ny} {d:+g}" for ny, d in self.dpg.items()]
-        parts += [f"Pн{ny} {d:+g}" for ny, d in self.dpn.items()]
-        s = f"{self.name}: " + ", ".join(parts) + " МВт на шаг; небаланс — БУ"
-        return s + (f". {self.description}" if self.description else "")
+        changes = [f"Pг{ny} {increment:+g}" for ny, increment in self.dP_gen.items()]
+        changes += [f"Pн{ny} {increment:+g}" for ny, increment in self.dP_load.items()]
+        text = f"{self.name}: " + ", ".join(changes) + " МВт на шаг; небаланс — БУ"
+        return text + (f". {self.description}" if self.description else "")
 
 
 @dataclass
 class WeightingResult:
     trajectory: Trajectory
-    points: pd.DataFrame          # рассчитанные точки траектории
-    limit: pd.Series              # предельный режим (последняя точка)
-    limit_result: PowerFlowResult
+    points: pd.DataFrame            # рассчитанные точки траектории
+    limit: pd.Series                # предельный режим (последняя точка)
+    limit_result: PowerFlowResult   # расчёт предельного режима
 
 
 def weigh(net: Network, trajectory: Trajectory, sections: list[Section],
           method: str = "newton", step: float = 10.0, min_step: float = 0.05,
-          max_t: float = 1e4, q_limits: bool = True, u_min: float = 0.5,
-          **kwargs) -> WeightingResult:
+          max_t: float = 1e4, q_limits: bool = True, U_min_rel: float = 0.5,
+          **method_options) -> WeightingResult:
     """Утяжеление режима по траектории до предела (алгоритм — в docstring модуля).
 
-    step     — начальный шаг по t; min_step — точность определения предела;
-    u_min    — режим с U < u_min·Uном в каком-либо узле считается недопустимым
-               (защита от перескока на нижнюю ветвь решения);
-    q_limits — учитывать пределы Q генераторов.
+    step      — начальный шаг по t; min_step — точность определения предела;
+    U_min_rel — режим с U < U_min_rel·Uном в каком-либо узле считается
+                недопустимым (защита от перескока на нижнюю ветвь решения);
+    q_limits  — учитывать пределы Q генераторов.
     """
-    def record(t: float, res: PowerFlowResult) -> dict:
-        Vm = np.abs(res.U)
-        rel = Vm / res.network.unom
-        row = {"t": t}
-        for s in sections:
-            row[s.name] = s.flow(res)
-        row["Pбу, МВт"] = res.S_gen[res.network.slack].real.sum()
-        row["Umin, о.е."] = rel.min()
-        row["Узел Umin"] = int(res.network.nodes["ny"].iloc[rel.argmin()])
-        row["Итераций"] = res.iterations
-        return row
+    def trajectory_point(t: float, result: PowerFlowResult) -> dict:
+        U_rel = np.abs(result.U) / result.network.U_nom
+        point = {"t": t}
+        for section in sections:
+            point[section.name] = section.flow(result)
+        point["Pбу, МВт"] = result.S_gen[result.network.slack_idx].real.sum()
+        point["Umin, о.е."] = U_rel.min()
+        point["Узел Umin"] = int(result.network.nodes["ny"].iloc[U_rel.argmin()])
+        point["Итераций"] = result.iterations
+        return point
 
-    res = solve(trajectory.apply(net, 0.0), method, q_limits=q_limits, **kwargs)
-    if not res.converged:
+    def is_acceptable(result: PowerFlowResult) -> bool:
+        return result.converged and bool(np.all(np.abs(result.U)
+                                                > U_min_rel * result.network.U_nom))
+
+    base_result = solve(trajectory.apply(net, 0.0), method, q_limits=q_limits, **method_options)
+    if not base_result.converged:
         raise RuntimeError("Исходный режим не рассчитывается — утяжеление невозможно")
-    rows = [record(0.0, res)]
-    t, h, last = 0.0, step, res
-    while h >= min_step and t < max_t:
-        trial = solve(trajectory.apply(net, t + h), method, q_limits=q_limits,
-                      U0=last.U, **kwargs)
-        ok = trial.converged and np.all(np.abs(trial.U) > u_min * trial.network.unom)
-        if ok:
-            t += h
-            last = trial
-            rows.append(record(t, trial))
+    points = [trajectory_point(0.0, base_result)]
+    t, last_result = 0.0, base_result
+    while step >= min_step and t < max_t:
+        candidate = solve(trajectory.apply(net, t + step), method, q_limits=q_limits,
+                          U_start=last_result.U, **method_options)
+        if is_acceptable(candidate):
+            t += step
+            last_result = candidate
+            points.append(trajectory_point(t, candidate))
         else:
-            h /= 2
-    points = pd.DataFrame(rows)
-    return WeightingResult(trajectory, points, points.iloc[-1], last)
+            step /= 2
+    points_table = pd.DataFrame(points)
+    return WeightingResult(trajectory, points_table, points_table.iloc[-1], last_result)
 
 
 def region_boundary(results: list[WeightingResult], x: str, y: str) -> pd.DataFrame:
@@ -182,11 +189,11 @@ def region_boundary(results: list[WeightingResult], x: str, y: str) -> pd.DataFr
     в этом направлении утяжеление не выполнялось и граница неизвестна.
     """
     base = results[0].points.iloc[0]
-    pts = pd.DataFrame([{"ВИР": r.trajectory.name, x: r.limit[x], y: r.limit[y],
-                         "t": r.limit["t"]} for r in results])
-    ang = np.arctan2(pts[y] - base[y], pts[x] - base[x]).to_numpy()
-    order = np.argsort(ang)
-    a = ang[order]
-    gaps = np.diff(np.append(a, a[0] + 2 * np.pi))
-    start = (np.argmax(gaps) + 1) % len(a)
-    return pts.iloc[np.roll(order, -start)].reset_index(drop=True)
+    limits = pd.DataFrame([{"ВИР": result.trajectory.name, x: result.limit[x],
+                            y: result.limit[y], "t": result.limit["t"]} for result in results])
+    angles = np.arctan2(limits[y] - base[y], limits[x] - base[x]).to_numpy()
+    order = np.argsort(angles)
+    sorted_angles = angles[order]
+    gaps = np.diff(np.append(sorted_angles, sorted_angles[0] + 2 * np.pi))
+    first = (np.argmax(gaps) + 1) % len(sorted_angles)   # точка сразу после наибольшего промежутка
+    return limits.iloc[np.roll(order, -first)].reset_index(drop=True)
