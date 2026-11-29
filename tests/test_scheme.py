@@ -229,3 +229,29 @@ def test_node_and_flow_comparison(net_actual):
     for c in ("Pнач, МВт", "Qнач, Мвар", "Pкон, МВт", "Qкон, Мвар"):
         assert flows[(c, "Δ")].abs().max() < 0.01, c
     assert len(flows) == len(net_actual.branches)
+
+
+def test_read_headerless_rastr_export(tmp_path):
+    """Выгрузка RastrWin3 без строки заголовков: cp1251, CRLF, «;», точка,
+    поля в порядке DEFAULT_FIELDS (как в «Параметрах» окна экспорта)."""
+    _write(tmp_path / "nodes.csv",
+           "0;База;8;;110;2.2;-15.2;115.0;-10000.0;10000.0;;;115.00;\r\n"
+           "0;Ген;1;;10;30.0;10.0;10.5;-25.0;65.0;;;10.50;4.18\r\n"
+           "0;Нагр;2;;110;;;;;;;-150;112.0;-1.0\r\n", "cp1251")
+    _write(tmp_path / "branches.csv",
+           "0;ЛЭП;8;2;0;;5;20;;-100;;;;;;;\r\n"
+           "0;Тр-р;2;1;0;;1;40;;10;0.0955;;;;;;\r\n", "cp1251")
+    _write(tmp_path / "loads.csv", "2;;40.0;19.0;1\r\n", "cp1251")
+    net = pf.load_scheme(tmp_path)
+    assert list(net.nodes["tip"]) == ["slack", "pq", "pq"]      # Ген → фактическая генерация
+    assert net.nodes["bsh"].iloc[2] == 150 and net.branches["b"].tolist() == [100, -10]
+    assert net.Sn[2] == 40 + 19j and net.nodes["nsx"].iloc[2] == 1
+    assert pf.solve(net).converged
+
+
+def test_headerless_wrong_column_count(tmp_path):
+    """Типичная ошибка: для ветвей указан список полей узлов (14 столбцов)."""
+    _write(tmp_path / "nodes.csv", "0;База;1;;110;;;115;;;;;115;0\r\n", "cp1251")
+    _write(tmp_path / "branches.csv", "0;ЛЭП;; - ;;;;;;;;;;\r\n", "cp1251")
+    with pytest.raises(ValueError, match="столбцов 14 вместо 17"):
+        pf.load_scheme(tmp_path)

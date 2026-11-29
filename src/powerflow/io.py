@@ -96,6 +96,8 @@ LOAD_ALIASES = {
     "qn": ["qn", "Q_н", "Qн", "Q"],
     "nsx": ["nsx", "N_схн", "СХН"],
 }
+_ALIASES_BY_KIND = {"nodes": NODE_ALIASES, "branches": BRANCH_ALIASES, "loads": LOAD_ALIASES}
+
 REQUIRED = {
     "nodes": ["ny", "tip", "unom"],
     "branches": ["ip", "iq", "r", "x"],
@@ -114,7 +116,18 @@ def _norm(header: str) -> str:
     return s.lower().translate(_LOOKALIKE)
 
 
-def _read_csv(path: Path) -> pd.DataFrame:
+# Порядок полей для файлов БЕЗ строки заголовков — как в поле «Параметры»
+# окна экспорта RastrWin3 (docs: data/README.md, «Как выгрузить из RastrWin3»)
+DEFAULT_FIELDS = {
+    "nodes": ["sta", "tip", "ny", "name", "uhom", "pg", "qg", "vzd", "qmin", "qmax",
+              "gsh", "bsh", "vras", "delta"],
+    "branches": ["sta", "tip", "ip", "iq", "np", "name", "r", "x", "g", "b", "ktr",
+                 "pl_ip", "ql_ip", "pl_iq", "ql_iq", "ib", "ie"],
+    "loads": ["ny", "name", "pn", "qn", "nsx"],
+}
+
+
+def _read_csv(path: Path, kind: str) -> pd.DataFrame:
     raw = path.read_bytes()
     for enc in ("utf-8-sig", "cp1251"):
         try:
@@ -123,10 +136,23 @@ def _read_csv(path: Path) -> pd.DataFrame:
         except UnicodeDecodeError:
             continue
     lines = [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
-    header = lines[0]
-    sep = max((";", "\t", ","), key=header.count)
-    return pd.read_csv(_io.StringIO("\n".join(lines)), sep=sep, dtype=str,
-                       keep_default_na=False, skipinitialspace=True)
+    if not lines:
+        raise ValueError(f"{path.name}: файл пустой")
+    sep = max((";", "\t", ","), key=lines[0].count)
+    known = {_norm(a) for names in _ALIASES_BY_KIND[kind].values() for a in names}
+    has_header = any(_norm(c) in known for c in lines[0].split(sep))
+    df = pd.read_csv(_io.StringIO("\n".join(lines)), sep=sep, dtype=str,
+                     keep_default_na=False, skipinitialspace=True,
+                     header=0 if has_header else None)
+    if not has_header:
+        fields = DEFAULT_FIELDS[kind]
+        if df.shape[1] != len(fields):
+            raise ValueError(
+                f"{path.name}: нет строки заголовков, а столбцов {df.shape[1]} вместо "
+                f"{len(fields)}. Выгрузите с «Переписать (заголовки)» или с полями "
+                f"в порядке: {','.join(fields)}")
+        df.columns = fields
+    return df
 
 
 def _rename(df: pd.DataFrame, aliases: dict[str, list[str]], kind: str, path: Path) -> pd.DataFrame:
@@ -189,8 +215,8 @@ def read_tables(path: str | Path = DEFAULT_SCHEME, *, generation: str = "actual"
     paths = {k: Path(v) if v else path / FILES[k]
              for k, v in (("nodes", nodes), ("branches", branches), ("loads", loads))}
 
-    nd = _rename(_read_csv(paths["nodes"]), NODE_ALIASES, "nodes", paths["nodes"])
-    br = _rename(_read_csv(paths["branches"]), BRANCH_ALIASES, "branches", paths["branches"])
+    nd = _rename(_read_csv(paths["nodes"], "nodes"), NODE_ALIASES, "nodes", paths["nodes"])
+    br = _rename(_read_csv(paths["branches"], "branches"), BRANCH_ALIASES, "branches", paths["branches"])
 
     nd["ny"] = nd["ny"].astype(int)
     nd["tip"] = nd["tip"].map(_node_type)
@@ -202,7 +228,7 @@ def read_tables(path: str | Path = DEFAULT_SCHEME, *, generation: str = "actual"
         nd["vzd"] = nd["vzd"].where(nd["vzd"] > 0)
 
     if paths["loads"].exists():
-        ld = _rename(_read_csv(paths["loads"]), LOAD_ALIASES, "loads", paths["loads"])
+        ld = _rename(_read_csv(paths["loads"], "loads"), LOAD_ALIASES, "loads", paths["loads"])
         ld["ny"] = ld["ny"].astype(int)
         unknown = set(ld["ny"]) - set(nd["ny"])
         if unknown:
