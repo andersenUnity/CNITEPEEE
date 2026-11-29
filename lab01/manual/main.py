@@ -85,7 +85,9 @@ LINES = [
 ]
 
 # Трансформаторы: Г-схема, R и X приведены к стороне ВН (узел начала),
-# проводимость намагничивания G + jB — в узле начала, Кт = Uнн / Uвн
+# проводимость намагничивания G + jB — в узле начала, Кт = Uнн / Uвн.
+# Кт может быть комплексным (фазоповоротный трансформатор), например
+# 0.0868 * np.exp(1j * np.deg2rad(5)) — сдвиг фазы на 5°.
 TRANSFORMERS = [
     # (начало ВН, конец НН, R, Ом, X, Ом, G, мкСм, B, мкСм, Кт)
     (2, 1, 0.37, 12.3, 8.2, -47.0, 0.0868),
@@ -120,17 +122,17 @@ for start, end, R, X, B in LINES:
     Y[j, i] -= y
     print(f"  {start}-{end}: y = {y:.5f}, jB/2 = {y_half_shunt:.6f}")
 
-print("\nТрансформаторы:  Yii += y + (G + jB),  Yjj += y/Кт²,  Yij = Yji −= y/Кт")
+print("\nТрансформаторы:  Yii += y + (G + jB),  Yjj += y/|Кт|²,  Yij −= y/Кт,  Yji −= y/conj(Кт)")
 for start, end, R, X, G, B, kt in TRANSFORMERS:
     i, j = idx(start), idx(end)
     y = 1 / complex(R, X)                         # продольная, приведена к ВН
     y_magnetizing = complex(G, B) * MICRO         # намагничивание (в узле ВН)
     Y[i, i] += y + y_magnetizing
-    Y[j, j] += y / kt ** 2
+    Y[j, j] += y / abs(kt) ** 2        # сначала модуль Кт, потом квадрат
     Y[i, j] -= y / kt
-    Y[j, i] -= y / kt
+    Y[j, i] -= y / np.conj(kt)         # при вещественном Кт — то же, что Y[i, j]
     print(f"  {start}-{end}: y = {y:.5f}, G + jB = {y_magnetizing:.7f}, Кт = {kt}, "
-          f"y/Кт = {y / kt:.4f}, y/Кт² = {y / kt ** 2:.4f}")
+          f"y/Кт = {y / kt:.4f}, y/|Кт|² = {y / abs(kt) ** 2:.4f}")
 
 print("\nШунты узлов (БСК):  Yii += jB")
 for node, B in SHUNTS.items():
@@ -264,7 +266,7 @@ for start, end, y, y_shunt, kt in branches:
         I_end = y * (U[j] - U[i]) + y_shunt / 2 * U[j]
     else:              # трансформатор
         I_start = (y + y_shunt) * U[i] - y / kt * U[j]
-        I_end = y / kt ** 2 * U[j] - y / kt * U[i]
+        I_end = y / abs(kt) ** 2 * U[j] - y / np.conj(kt) * U[i]
     S_start, S_end = flow(i, j, I_start, I_end)
     losses = S_start + S_end
     losses_total += losses

@@ -41,7 +41,7 @@ MICRO = 1e-6   # мкСм → См
 _NODE_DEFAULTS = {"name": "", "pn": 0.0, "qn": 0.0, "pg": 0.0, "qg": 0.0,
                   "vzd": np.nan, "delta": 0.0, "gsh": 0.0, "bsh": 0.0,
                   "nsx": 0, "qmin": -np.inf, "qmax": np.inf}
-_BRANCH_DEFAULTS = {"name": "", "g": 0.0, "b": 0.0, "ktr": 0.0}
+_BRANCH_DEFAULTS = {"name": "", "g": 0.0, "b": 0.0, "ktr": 0.0, "kti": 0.0}
 
 
 @dataclass
@@ -102,7 +102,17 @@ class Network:
 
 
 def is_transformer(branch) -> bool:
-    return pd.notna(branch.ktr) and branch.ktr != 0
+    """Трансформатор — ветвь с ненулевым коэффициентом трансформации (ktr или kti)."""
+    return transformation_ratio(branch) != 0
+
+
+def transformation_ratio(branch) -> complex:
+    """Коэффициент трансформации Кт = ktr + j·kti (комплексный у фазоповоротного
+    трансформатора); 0 — линия."""
+    real = branch.ktr if pd.notna(branch.ktr) else 0.0
+    imag = getattr(branch, "kti", 0.0)
+    imag = imag if pd.notna(imag) else 0.0
+    return complex(real, imag)
 
 
 def branch_admittances(branch) -> tuple[complex, complex, complex]:
@@ -116,7 +126,7 @@ def branch_admittances(branch) -> tuple[complex, complex, complex]:
                          "(выключатель) — объедините такие узлы в один.")
     y_series = 1 / z
     y_shunt = complex(branch.g, branch.b) * MICRO
-    ratio = complex(branch.ktr) if is_transformer(branch) else 0j
+    ratio = transformation_ratio(branch)
     return y_series, y_shunt, ratio
 
 
@@ -126,9 +136,14 @@ def admittance_matrix(n_nodes: int, branches: pd.DataFrame,
 
     Линия: П-образная схема замещения, проводимость g + jb делится пополам
     между концами.
-    Трансформатор (ktr ≠ 0): Г-образная схема — сопротивление приведено
+    Трансформатор (Кт ≠ 0): Г-образная схема — сопротивление приведено
     к началу ветви ip, проводимость g + jb подключена в начале,
-    идеальный трансформатор с kt = U_iq / U_ip — в конце ветви.
+    идеальный трансформатор с Кт = U_iq / U_ip — в конце ветви:
+
+        Yii += y + (g + jb),   Yjj += y / |Кт|²,   Yij −= y / Кт,   Yji −= y / conj(Кт).
+
+    Кт может быть комплексным (фазоповоротный трансформатор): тогда Y
+    несимметрична (Yij ≠ Yji). При вещественном Кт формулы дают y/Кт² и Yij = Yji.
 
     Знак b: b > 0 — ёмкостная проводимость (линии, БСК),
             b < 0 — индуктивная (намагничивание трансформатора, реактор).
@@ -197,7 +212,8 @@ def build_network(nodes: pd.DataFrame, branches: pd.DataFrame) -> Network:
         ip, iq — номера узлов начала и конца;  name — название;
         r, x   — сопротивление, Ом;
         g, b   — проводимость, мкСм;
-        ktr    — коэффициент трансформации U_iq / U_ip (0 или пусто — линия).
+        ktr    — коэффициент трансформации U_iq / U_ip (0 или пусто — линия);
+        kti    — мнимая часть Кт (фазоповоротный трансформатор), по умолчанию 0.
     """
     nodes = nodes.copy()
     for column, default in _NODE_DEFAULTS.items():
@@ -224,7 +240,8 @@ def build_network(nodes: pd.DataFrame, branches: pd.DataFrame) -> Network:
         if column not in branches:
             branches[column] = default
         branches[column] = branches[column].fillna(default)
-    branches[["r", "x", "g", "b", "ktr"]] = branches[["r", "x", "g", "b", "ktr"]].astype(float)
+    numeric_branch_columns = ["r", "x", "g", "b", "ktr", "kti"]
+    branches[numeric_branch_columns] = branches[numeric_branch_columns].astype(float)
     branches["name"] = branches["name"].astype(str)
     try:
         branches["i_start"] = [nodes.index.get_loc(ny) for ny in branches["ip"]]
