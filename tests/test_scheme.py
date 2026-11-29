@@ -310,3 +310,17 @@ def test_warn_admittances_in_siemens(tmp_path):
            "sta;tip;ip;iq;r;x;b;ktr\r\n0;ЛЭП;1;2;5;20;-0.0001;0\r\n", "cp1251")
     with pytest.warns(UserWarning, match="в См"):
         pf.load_scheme(tmp_path)
+
+
+def test_disconnected_branch(net):
+    """Отключённая ветвь (sta = 1) не входит в матрицу Y; если узел остался без
+    связи с базисным — он исключается с предупреждением, как в RastrWin3."""
+    nodes, branches = net.source_tables()
+    without_line = pf.build_network(nodes, branches[~((branches["ip"] == 1) & (branches["iq"] == 3))])
+    i, j = without_line.node_index(1), without_line.node_index(3)
+    assert without_line.Y[i, j] == 0 and pf.solve(without_line).converged
+    without_transformer = branches[~((branches["ip"] == 2) & (branches["iq"] == 7))]  # отрезает Г-7
+    with pytest.warns(UserWarning, match=r"Узлы \[7\]"):
+        islanded = pf.build_network(nodes, without_transformer)
+    assert 7 not in islanded.nodes["ny"].tolist()
+    assert pf.solve(islanded).converged

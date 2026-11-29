@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 
 import numpy as np
@@ -151,6 +152,32 @@ def admittance_matrix(n_nodes: int, branches: pd.DataFrame,
     return Y
 
 
+def _drop_islands(nodes: pd.DataFrame, branches: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Убрать узлы, не связанные ни с одним базисно-балансирующим узлом
+    (например, после отключения ветви), — как это делает RastrWin3.
+    Без этого матрица Якоби вырождена и расчёт не сходится."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    n_nodes = len(nodes)
+    graph = coo_matrix((np.ones(len(branches)), (branches["i_start"], branches["i_end"])),
+                       shape=(n_nodes, n_nodes))
+    _, part_of_node = connected_components(graph, directed=False)
+    slack_parts = set(part_of_node[(nodes["tip"] == SLACK).to_numpy()])
+    energized = np.isin(part_of_node, list(slack_parts))
+    if energized.all():
+        return nodes, branches
+    isolated = nodes["ny"].to_numpy()[~energized].tolist()
+    warnings.warn(f"Узлы {isolated} не связаны с базисным узлом (отключена ветвь?) — "
+                  "исключены из расчёта, как в RastrWin3", stacklevel=3)
+    nodes = nodes[energized]
+    branches = branches[branches["ip"].isin(nodes.index) & branches["iq"].isin(nodes.index)]
+    branches = branches.reset_index(drop=True).copy()
+    branches["i_start"] = [nodes.index.get_loc(ny) for ny in branches["ip"]]
+    branches["i_end"] = [nodes.index.get_loc(ny) for ny in branches["iq"]]
+    return nodes, branches
+
+
 def build_network(nodes: pd.DataFrame, branches: pd.DataFrame) -> Network:
     """Формирует схему сети из таблиц узлов и ветвей.
 
@@ -204,6 +231,7 @@ def build_network(nodes: pd.DataFrame, branches: pd.DataFrame) -> Network:
         branches["i_end"] = [nodes.index.get_loc(ny) for ny in branches["iq"]]
     except KeyError as missing_node:
         raise ValueError(f"Ветвь ссылается на несуществующий узел {missing_node}") from None
+    nodes, branches = _drop_islands(nodes, branches)
 
     n_nodes = len(nodes)
     node_shunts = (nodes["gsh"].to_numpy() + 1j * nodes["bsh"].to_numpy()) * MICRO
