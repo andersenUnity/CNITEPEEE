@@ -31,9 +31,9 @@ def power_balance(result: PowerFlowResult) -> pd.DataFrame:
     U_abs = np.abs(result.U)
     S_gen, S_load = result.S_gen, result.S_load
     flows = result.branch_flows()
-    losses_lines = sum((flow["S_start"] + flow["S_end"] for flow in flows
+    losses_lines = sum((flow["Sij"] + flow["Sji"] for flow in flows
                         if not is_transformer(flow["branch"])), 0j)
-    losses_transformers = sum((flow["S_start"] + flow["S_end"] for flow in flows
+    losses_transformers = sum((flow["Sij"] + flow["Sji"] for flow in flows
                                if is_transformer(flow["branch"])), 0j)
     y_node_shunt = (net.nodes["gsh"].to_numpy() + 1j * net.nodes["bsh"].to_numpy()) * MICRO
     S_node_shunts = (U_abs ** 2 * np.conj(y_node_shunt)).sum()
@@ -77,10 +77,10 @@ def element_table(result: PowerFlowResult, current: str = "start") -> pd.DataFra
     lines, transformers = [], []
     for flow in result.branch_flows():
         branch = flow["branch"]
-        I_kA = (abs(flow["I_start"]) if current == "start"
-                else max(abs(flow["I_start"]), abs(flow["I_end"])))
-        row = {"I, А": I_kA / SQRT3 * 1e3, "P, МВт": flow["S_start"].real,
-               "Q, Мвар": flow["S_start"].imag, "U, кВ": U_abs[branch.i_start]}
+        I_kA = (abs(flow["Ii"]) if current == "start"
+                else max(abs(flow["Ii"]), abs(flow["Ij"])))
+        row = {"I, А": I_kA / SQRT3 * 1e3, "P, МВт": flow["Sij"].real,
+               "Q, Мвар": flow["Sij"].imag, "U, кВ": U_abs[branch.i_start]}
         (transformers if is_transformer(branch) else lines).append(row)
     loads = []
     S_load = result.S_load
@@ -254,8 +254,8 @@ def uur_equations(net: Network, digits: int = 4) -> str:
     text = []
     slack = net.slack_idx[0]
     ny_slack = node_numbers[slack]
-    text.append(f"Базисно-балансирующий узел {ny_slack}: U{ny_slack} = {abs(net.U_start[slack]):g} кВ, "
-                f"δ{ny_slack} = {np.rad2deg(np.angle(net.U_start[slack])):g}°")
+    text.append(f"Базисно-балансирующий узел {ny_slack}: U{ny_slack} = {abs(net.U0[slack]):g} кВ, "
+                f"δ{ny_slack} = {np.rad2deg(np.angle(net.U0[slack])):g}°")
     for i in net.pv_idx:
         text.append(f"Генераторный узел {node_numbers[i]}: U{node_numbers[i]} = {net.U_set[i]:g} кВ (задано)")
     text.append("")

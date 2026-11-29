@@ -116,7 +116,7 @@ excel_sheets = {
     "Узлы": newton_result.node_table(), "Ветви": newton_result.branch_table(),
     "Баланс": balance_table, "БУ": slack_table, "Таблица 1": table1,
     "Матрица Y (G)": Y_table.apply(np.real), "Матрица Y (B)": Y_table.apply(np.imag),
-    "Итерации": pd.DataFrame({result.method: pd.Series(result.residuals)
+    "Итерации": pd.DataFrame({result.method: pd.Series(result.history)
                               for result in results_by_method.values()}),
 }
 if rastr is not None:

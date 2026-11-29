@@ -62,7 +62,7 @@ class Section:
         total = 0.0
         for row, direction in self._branch_rows(result.network):
             branch_flow = flows[row]
-            total += (branch_flow["S_start"] if direction > 0 else branch_flow["S_end"]).real
+            total += (branch_flow["Sij"] if direction > 0 else branch_flow["Sji"]).real
         return total
 
     def split(self, net: Network) -> tuple[list[int], list[int]] | None:
@@ -170,7 +170,7 @@ def weigh(net: Network, trajectory: Trajectory, sections: list[Section],
     t, last_result = 0.0, base_result
     while step >= min_step and t < max_t:
         candidate = solve(trajectory.apply(net, t + step), method, q_limits=q_limits,
-                          U_start=last_result.U, **method_options)
+                          U0=last_result.U, **method_options)
         if is_acceptable(candidate):
             t += step
             last_result = candidate

@@ -388,19 +388,19 @@ import powerflow as pf
 net = pf.load_scheme("data/example")       # три CSV RastrWin3
 
 res = pf.newton(net)                       # ε = 0,001 МВА по умолчанию
-print(res, res.residuals)                  # max|f| на каждой итерации
+print(res, res.history)                    # max|f| на каждой итерации
 
 # Плохое начальное приближение (БУ не трогаем — его напряжение задано)
-U_bad_start = net.U_start.copy()
-U_bad_start[net.pq_idx] *= 0.7
-pf.levenberg_marquardt(net, U_start=U_bad_start)
+U0 = net.U0.copy()
+U0[net.pq_idx] *= 0.7
+pf.levenberg_marquardt(net, U0=U0)
 
 # Утяжеление: генераторы с АРВ, нагрузка ПС-6 увеличена на t МВт
 reg = pf.load_scheme("data/example", generation="regulated")
 heavy = pf.Trajectory("ВИР", dP_load={6: 1}).apply(reg, 300)
 for name, method in pf.METHODS.items():
     res = method(heavy)
-    print(res, "невязка:", res.residuals[-1])
+    print(res, "невязка:", res.history[-1])
 ```
 
 Здесь методы вызываются напрямую — **без учёта пределов Q генераторов**

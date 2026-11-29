@@ -51,14 +51,14 @@ def test_jacobian_with_load_characteristics(net, reference):
     unknowns = _PolarUnknowns(net, reference.U * 1.01)
     J = unknowns.jacobian()
     n_unknowns = J.shape[1]
-    f_base, increment = unknowns.residuals(), 1e-6
+    f_base, increment = unknowns.mismatch(), 1e-6
     J_numeric = np.zeros_like(J)
     for column in range(n_unknowns):
         dx = np.zeros(n_unknowns)
         dx[column] = increment
-        unknowns.step(dx)
-        J_numeric[:, column] = (unknowns.residuals() - f_base) / increment
-        unknowns.step(-dx)
+        unknowns.apply(dx)
+        J_numeric[:, column] = (unknowns.mismatch() - f_base) / increment
+        unknowns.apply(-dx)
     assert np.allclose(J, J_numeric, rtol=1e-4, atol=1e-3)
 
 
@@ -134,7 +134,7 @@ def test_weighting_finds_limit(net):
     assert 50 < t_limit < 1000
     assert weighting.points["КС2"].is_monotonic_increasing
     # чуть дальше предела режим не рассчитывается
-    beyond = pf.solve(trajectory.apply(net, t_limit + 1.0), U_start=weighting.limit_result.U)
+    beyond = pf.solve(trajectory.apply(net, t_limit + 1.0), U0=weighting.limit_result.U)
     assert not beyond.converged or np.abs(beyond.U).min() < 0.5 * net.U_nom.min()
 
 

@@ -51,7 +51,7 @@ class Network:
     branches: pd.DataFrame   # таблица ветвей (+ i_start, i_end — индексы узлов начала и конца)
     Y: np.ndarray            # матрица узловых проводимостей, См
     S_nominal: np.ndarray    # задающие мощности узлов при U = Uном (генерация − нагрузка), МВА
-    U_start: np.ndarray      # начальное приближение напряжений, кВ («плоский старт»)
+    U0: np.ndarray      # начальное приближение напряжений, кВ («плоский старт»)
     slack_idx: np.ndarray    # индексы базисно-балансирующих узлов
     pq_idx: np.ndarray       # индексы нагрузочных узлов
     pv_idx: np.ndarray       # индексы генераторных узлов
@@ -220,10 +220,10 @@ def build_network(nodes: pd.DataFrame, branches: pd.DataFrame) -> Network:
         raise ValueError("В схеме нет базисно-балансирующего узла (tip='slack')")
 
     # «Плоский» старт: U = Uном для нагрузочных узлов, U = Uзад для остальных
-    U_start = nodes["unom"].to_numpy(dtype=complex)
+    U0 = nodes["unom"].to_numpy(dtype=complex)
     fixed_voltage_idx = np.concatenate([slack_idx, pv_idx])
-    U_start[fixed_voltage_idx] = nodes["vzd"].to_numpy()[fixed_voltage_idx]
+    U0[fixed_voltage_idx] = nodes["vzd"].to_numpy()[fixed_voltage_idx]
     slack_angle = np.deg2rad(nodes["delta"].to_numpy()[slack_idx])
-    U_start[slack_idx] = U_start[slack_idx] * np.exp(1j * slack_angle)
+    U0[slack_idx] = U0[slack_idx] * np.exp(1j * slack_angle)
 
-    return Network(nodes, branches, Y, S_nominal, U_start, slack_idx, pq_idx, pv_idx)
+    return Network(nodes, branches, Y, S_nominal, U0, slack_idx, pq_idx, pv_idx)

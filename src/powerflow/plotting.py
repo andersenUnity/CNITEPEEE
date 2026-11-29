@@ -15,8 +15,8 @@ def plot_convergence(results: list[PowerFlowResult], path: str | Path | None = N
     """Невязка max|f| по итерациям для каждого метода."""
     figure, axes = plt.subplots(figsize=(7, 4))
     for result in results:
-        iteration_numbers = range(1, len(result.residuals) + 1)
-        axes.semilogy(iteration_numbers, result.residuals, marker="o", ms=3,
+        iteration_numbers = range(1, len(result.history) + 1)
+        axes.semilogy(iteration_numbers, result.history, marker="o", ms=3,
                       label=f"{result.method} ({result.iterations} ит.)")
     axes.set_xscale("log")  # градиентный метод делает тысячи итераций
     axes.set_xlabel("Номер итерации")

@@ -82,8 +82,8 @@ def test_default_tolerance(net):
     assert pf.EPS == 0.001
     for name, method in pf.METHODS.items():
         result = method(net)
-        assert result.residuals[-1] < 0.001, name
-        assert result.iterations == 0 or result.residuals[-2] >= 0.001, name
+        assert result.history[-1] < 0.001, name
+        assert result.iterations == 0 or result.history[-2] >= 0.001, name
 
 
 def test_gradient_slower_than_newton(net):
@@ -94,9 +94,9 @@ def test_gradient_slower_than_newton(net):
 def test_levenberg_marquardt_from_bad_start(net):
     """Л–М сходится и из плохого начального приближения (U = 0.7·Uном).
     Напряжение базисно-балансирующего узла не меняется — оно задано."""
-    U_bad_start = net.U_start.copy()
-    U_bad_start[net.pq_idx] *= 0.7
-    result = pf.levenberg_marquardt(net, U_start=U_bad_start, tol=1e-8)
+    U0 = net.U0.copy()
+    U0[net.pq_idx] *= 0.7
+    result = pf.levenberg_marquardt(net, U0=U0, tol=1e-8)
     assert result.converged
     assert np.allclose(result.U, pf.newton(net, tol=1e-9).U, atol=1e-4)
 
@@ -111,5 +111,5 @@ def test_infeasible_mode(net):
     gradient_result = pf.gradient(heavy)
     marquardt_result = pf.levenberg_marquardt(heavy)
     assert not gradient_result.converged and not marquardt_result.converged
-    assert gradient_result.residuals[-1] > 1 and marquardt_result.residuals[-1] > 1
+    assert gradient_result.history[-1] > 1 and marquardt_result.history[-1] > 1
     assert np.allclose(gradient_result.U, marquardt_result.U, atol=0.1)
