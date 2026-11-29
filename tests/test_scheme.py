@@ -6,7 +6,7 @@ import pytest
 import powerflow as pf
 from powerflow import report
 from powerflow.io import EXAMPLE_SCHEME as EXAMPLE
-from powerflow.solvers import _PolarUnknowns
+from powerflow import core
 
 
 @pytest.fixture(scope="module")
@@ -48,17 +48,21 @@ def test_all_methods_on_scheme(net, reference, name):
 
 def test_jacobian_with_load_characteristics(net, reference):
     """Аналитическая матрица Якоби (с СХН) совпадает с численной (конечные разности)."""
-    unknowns = _PolarUnknowns(net, reference.U * 1.01)
-    J = unknowns.jacobian()
-    n_unknowns = J.shape[1]
-    f_base, increment = unknowns.mismatch(), 1e-6
-    J_numeric = np.zeros_like(J)
-    for column in range(n_unknowns):
-        dx = np.zeros(n_unknowns)
-        dx[column] = increment
-        unknowns.apply(dx)
-        J_numeric[:, column] = (unknowns.mismatch() - f_base) / increment
-        unknowns.apply(-dx)
+    U = reference.U * 1.01
+    J = core.jacobian(net.Y, U, net.pv_idx, net.pq_idx, net.dS_specified_dU)
+    angle_idx, pq = np.concatenate([net.pv_idx, net.pq_idx]), net.pq_idx
+    delta, U_abs = np.angle(U), np.abs(U)
+
+    def residuals(x):
+        d, m = delta.copy(), U_abs.copy()
+        d[angle_idx] = x[:len(angle_idx)]
+        m[pq] = x[len(angle_idx):]
+        return core.mismatch(net.Y, core.voltages(d, m), net.S_specified, net.pv_idx, pq)
+
+    x0 = np.concatenate([delta[angle_idx], U_abs[pq]])
+    f_base, increment = residuals(x0), 1e-6
+    J_numeric = np.column_stack([(residuals(x0 + increment * np.eye(len(x0))[k]) - f_base)
+                                 / increment for k in range(len(x0))])
     assert np.allclose(J, J_numeric, rtol=1e-4, atol=1e-3)
 
 
