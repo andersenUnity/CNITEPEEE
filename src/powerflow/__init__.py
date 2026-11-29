@@ -14,5 +14,15 @@ from . import core, model, report, weighting
 from .core import EPS
 from .model import branch_flows, build_model, load_input, run_method, solve
 
-__all__ = ["core", "model", "report", "weighting", "EPS",
-           "load_input", "build_model", "run_method", "solve", "branch_flows"]
+__all__ = [
+           "EPS",
+           "branch_flows",
+           "build_model",
+           "core",
+           "load_input",
+           "model",
+           "report",
+           "run_method",
+           "solve",
+           "weighting",
+]

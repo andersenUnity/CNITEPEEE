@@ -251,8 +251,8 @@ def equations_text(model: dict, digits: int = 4) -> str:
     (п. 4 задания 1) с численными G_ij, B_ij и правыми частями при Uном."""
     Y, nodes = model["Y"], model["nodes"]
     base = model["base"]
-    lines = [f"Базисно-балансирующий узел {nodes[base]}: U{nodes[base]} = {abs(model['U0'][base]):g} кВ, "
-             f"δ{nodes[base]} = {np.rad2deg(np.angle(model['U0'][base])):g}°"]
+    lines = [(f"Базисно-балансирующий узел {nodes[base]}: U{nodes[base]} = {abs(model['U0'][base]):g} кВ, "
+              f"δ{nodes[base]} = {np.rad2deg(np.angle(model['U0'][base])):g}°")]
     for i in model["pv"]:
         lines.append(f"Генераторный узел {nodes[i]}: U{nodes[i]} = {abs(model['U0'][i]):g} кВ (задано)")
     lines.append("")
@@ -275,6 +275,6 @@ def equations_text(model: dict, digits: int = 4) -> str:
         lines.append(f"P{nodes[i]}: U{nodes[i]}·[{terms(i, 'P')}] = {S_nominal[i].real:.3f}")
         if i in model["pq"]:
             lines.append(f"Q{nodes[i]}: U{nodes[i]}·[{terms(i, 'Q')}] = {S_nominal[i].imag:.3f}")
-    lines += ["", "δij = δi − δj; G, B — См; U — кВ; правые части — Pг − Pн, Qг − Qн при Uном "
-                  "(с СХН нагрузка зависит от U)."]
+    lines += ["", ("δij = δi − δj; G, B — См; U — кВ; правые части — Pг − Pн, Qг − Qн при Uном "
+                   "(с СХН нагрузка зависит от U).")]
     return "\n".join(lines)
