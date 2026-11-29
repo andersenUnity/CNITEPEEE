@@ -51,3 +51,14 @@ def test_manual_matrices_example_runs(capsys):
     root = Path(__file__).resolve().parents[1]
     runpy.run_path(str(root / "examples" / "manual_matrices.py"))
     assert capsys.readouterr().out.count("сошёлся: True") == 3
+
+
+def test_lab01_manual_variant(capsys):
+    """Вариант 2 задания 1: матрицы вручную — все три метода сходятся,
+    результат совпадает с RastrWin3 и с расчётом по CSV."""
+    root = Path(__file__).resolve().parents[1]
+    namespace = runpy.run_path(str(root / "lab01" / "manual" / "main.py"))
+    output = capsys.readouterr().out
+    assert output.count("сошёлся за") == 3 and "НЕ сошёлся" not in output
+    assert namespace["max_dU"] < 0.001
+    assert abs(namespace["imbalance"]) < 1e-6

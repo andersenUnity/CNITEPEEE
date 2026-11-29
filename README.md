@@ -23,6 +23,8 @@ src/powerflow/        ОБЩАЯ часть — библиотека расчё�
     plotting.py         график области устойчивости
     io.py               чтение трёх CSV RastrWin3 (знаки b, фактическая генерация)
 lab01/                Задание 1 — установившийся режим, методы решения СНАУ
+    rastr/              вариант 1: данные из выгрузки RastrWin3, таблицы для отчёта
+    manual/             вариант 2: матрицы Y, S, U0 вручную, расчёт функциями core
 lab02/                Задание 2 — предельные режимы, область устойчивости
 docs/
     assignment.md       задание (расшифровка методички)
@@ -69,7 +71,8 @@ pip install -e .
    uv run pytest tests/test_scheme.py
    ```
 
-2. **Задание 1:** `uv run python lab01/main.py` — см. [lab01/README.md](lab01/README.md).
+2. **Задание 1:** `uv run python lab01/rastr/main.py` (данные из RastrWin3) или
+   `uv run python lab01/manual/main.py` (матрицы вручную) — см. [lab01/README.md](lab01/README.md).
 3. **Задание 2:** `uv run python lab02/main.py` — см. [lab02/README.md](lab02/README.md).
 
 Результаты пишутся в `labNN/results/` (в git не попадают — генерируются заново).
