@@ -1,13 +1,12 @@
-"""Итерационные методы решения уравнений установившегося режима (УУР).
+"""Итерационные методы решения уравнений установившегося режима (УУР)
+в форме баланса мощностей:
 
-    Y · U = conj(S(U)) / conj(U)
+    f(x) = S_расч(x) − S_зад(U) = 0,
 
-S(U) — задающие мощности узлов; зависят от напряжения через СХН нагрузки.
+f — вектор невязок (небалансов мощности), x — углы и модули напряжений;
+S_зад зависит от напряжения через СХН нагрузки.
 
 Методы (алгоритмы с пояснениями — docs/methods.md):
-    gauss               — метод простой итерации (Гаусса);
-    gauss_seidel        — метод Зейделя;
-    inverse_matrix      — метод обратной матрицы;
     newton              — метод Ньютона–Рафсона (полярные координаты);
     gradient            — градиентный метод (наискорейший спуск);
     levenberg_marquardt — метод Левенберга–Марквардта.
@@ -23,7 +22,6 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
-from scipy.linalg import lu_factor, lu_solve
 
 from .network import Network, _branch_admittances, build_network, is_transformer
 
@@ -36,8 +34,7 @@ class PowerFlowResult:
     iterations: int
     method: str
     history: list[float] = field(default_factory=list)
-    """Невязка на каждой итерации: max|ΔU|, кВ (методы Гаусса, Зейделя,
-    обратной матрицы) или max небаланс мощности, МВА (остальные)."""
+    """Невязка на каждой итерации: max|f_i|, МВА."""
     q_limited: list[int] = field(default_factory=list)
     """Номера генераторных узлов, переведённых в pq из-за предела по Q."""
 
@@ -128,10 +125,8 @@ class PowerFlowResult:
         return s
 
 
-# ---------------------------------------------------------------------------
-# Методы, решающие уравнения в форме баланса токов
-# (Гаусса, Зейделя, обратной матрицы)
-# ---------------------------------------------------------------------------
+EPS = 1e-3
+"""Точность расчёта ε по умолчанию: max|f_i| < ε, МВА."""
 
 
 def _start(net: Network, U0: np.ndarray | None) -> np.ndarray:
@@ -140,136 +135,13 @@ def _start(net: Network, U0: np.ndarray | None) -> np.ndarray:
     return (net.U0 if U0 is None else U0).astype(complex).copy()
 
 
-def _spec_with_pv_q(net: Network, U: np.ndarray) -> np.ndarray:
-    """Задающие мощности при текущих U; для pv-узлов Q берётся из расчёта."""
-    S = net.S_spec(np.abs(U))
-    pv = net.pv
-    S[pv] = S[pv].real + 1j * (U[pv] * np.conj(net.Y[pv] @ U)).imag
-    return S
-
-
-def _fix_pv_magnitude(net: Network, U: np.ndarray) -> None:
-    pv = net.pv
-    U[pv] = net.vzd[pv] * U[pv] / np.abs(U[pv])
-
-
-def gauss(net: Network, tol: float = 1e-4, max_iter: int = 1000,
-          U0: np.ndarray | None = None) -> PowerFlowResult:
-    """Метод простой итерации (Гаусса):
-
-        U_i^(k+1) = [ conj(S_i)/conj(U_i^(k)) − Σ_{j≠i} Y_ij·U_j^(k) ] / Y_ii
-
-    Все узлы пересчитываются по значениям предыдущей итерации.
-    Критерий окончания: max|U^(k+1) − U^(k)| < tol, кВ.
-    """
-    U = _start(net, U0)
-    Y = net.Y
-    free = np.concatenate([net.pq, net.pv])
-    diag = np.diag(Y)
-    history = []
-    for k in range(1, max_iter + 1):
-        S = _spec_with_pv_q(net, U)
-        U_new = U.copy()
-        I = np.conj(S[free]) / np.conj(U[free])
-        U_new[free] = (I - Y[free] @ U + diag[free] * U[free]) / diag[free]
-        _fix_pv_magnitude(net, U_new)
-        dU = np.max(np.abs(U_new - U), initial=0.0)
-        history.append(dU)
-        U = U_new
-        if dU < tol:
-            return PowerFlowResult(net, U, True, k, "Метод Гаусса", history)
-        if not np.isfinite(dU):
-            break
-    return PowerFlowResult(net, U, False, k, "Метод Гаусса", history)
-
-
-def gauss_seidel(net: Network, tol: float = 1e-4, max_iter: int = 1000,
-                 U0: np.ndarray | None = None) -> PowerFlowResult:
-    """Метод Зейделя: как метод Гаусса, но уточнённое напряжение узла
-    сразу используется при расчёте следующих узлов той же итерации."""
-    U = _start(net, U0)
-    Y = net.Y
-    is_pv = np.zeros(net.n, bool)
-    is_pv[net.pv] = True
-    free = np.sort(np.concatenate([net.pq, net.pv]))
-    history = []
-    for k in range(1, max_iter + 1):
-        dU = 0.0
-        for i in free:
-            old = U[i]
-            Si = net.S_spec(np.abs(U))[i]
-            if is_pv[i]:
-                Si = Si.real + 1j * (old * np.conj(Y[i] @ U)).imag
-            new = (np.conj(Si) / np.conj(old) - Y[i] @ U + Y[i, i] * old) / Y[i, i]
-            if is_pv[i]:
-                new = net.vzd[i] * new / abs(new)
-            U[i] = new
-            dU = max(dU, abs(new - old))
-        history.append(dU)
-        if dU < tol:
-            return PowerFlowResult(net, U, True, k, "Метод Зейделя", history)
-        if not np.isfinite(dU):
-            break
-    return PowerFlowResult(net, U, False, k, "Метод Зейделя", history)
-
-
-def inverse_matrix(net: Network, tol: float = 1e-4, max_iter: int = 1000,
-                   U0: np.ndarray | None = None) -> PowerFlowResult:
-    """Метод обратной матрицы (Z-метод):
-
-        U_n^(k+1) = Y_nn⁻¹ · [ conj(S_n)/conj(U_n^(k)) − Y_nб · U_б ]
-
-    где n — небалансирующие узлы, б — базисно-балансирующие. Вместо явного
-    обращения используется однократное LU-разложение Y_nn.
-
-    Генераторные (pv) узлы: Q генератора уточняется по отклонению модуля
-    напряжения от заданного через собственное сопротивление узла Z_ii:
-
-        Q_i ← Q_i + U_зад,i · (U_зад,i − |U_i|) / Im(Z_ii)
-
-    Критерий окончания: max|ΔU| < tol и |U_зад − |U|| < tol для pv-узлов.
-    """
-    U = _start(net, U0)
-    Y = net.Y
-    free = np.concatenate([net.pq, net.pv])
-    s = net.slack
-    lu = lu_factor(Y[np.ix_(free, free)])
-    Ib = Y[np.ix_(free, s)] @ U[s]
-    pv = net.pv
-    pos = np.arange(len(net.pq), len(free))      # места pv-узлов в векторе free
-    E = np.zeros((len(free), len(pos)))
-    E[pos, np.arange(len(pos))] = 1
-    X_pv = lu_solve(lu, E)[pos, np.arange(len(pos))].imag   # Im(Z_ii) pv-узлов
-    Q_pv = (U[pv] * np.conj(Y[pv] @ U)).imag + net.load(np.abs(U))[pv].imag
-    history = []
-    for k in range(1, max_iter + 1):
-        S = net.S_spec(np.abs(U))
-        S[pv] = S[pv].real + 1j * (Q_pv - net.load(np.abs(U))[pv].imag)
-        rhs = np.conj(S[free]) / np.conj(U[free]) - Ib
-        if not np.all(np.isfinite(rhs)):        # процесс разошёлся
-            break
-        U_new = U.copy()
-        U_new[free] = lu_solve(lu, rhs)
-        dV = net.vzd[pv] - np.abs(U_new[pv])
-        Q_pv = Q_pv + net.vzd[pv] * dV / X_pv
-        dU = max(np.max(np.abs(U_new - U), initial=0.0), np.max(np.abs(dV), initial=0.0))
-        history.append(dU)
-        U = U_new
-        if dU < tol:
-            return PowerFlowResult(net, U, True, k, "Метод обратной матрицы", history)
-        if not np.isfinite(dU):
-            break
-    return PowerFlowResult(net, U, False, k, "Метод обратной матрицы", history)
-
-
 # ---------------------------------------------------------------------------
-# Методы, основанные на небалансах мощности
-# (Ньютон, градиентный, Левенберг–Марквардт)
+# Методы расчёта (Ньютон, градиентный, Левенберг–Марквардт)
 #
 # Вектор неизвестных x = [δ_i (i ∈ pv, pq);  U_i (i ∈ pq)]
-# Вектор небалансов  w(x) = [P_i(x) − P_i зад (i ∈ pv, pq);  Q_i(x) − Q_i зад (i ∈ pq)]
-# Матрица Якоби      J = ∂w/∂x
-# Целевая функция    Φ(x) = ½·Σ w_i² = ½·wᵀw
+# Вектор невязок     f(x) = [P_i(x) − P_i зад (i ∈ pv, pq);  Q_i(x) − Q_i зад (i ∈ pq)]
+# Матрица Якоби      J = ∂f/∂x
+# Целевая функция    Φ(x) = ½·Σ f_i² = ½·fᵀf
 # ---------------------------------------------------------------------------
 
 
@@ -296,13 +168,13 @@ class _PolarState:
         self.Vm[self.pq] += dx[self.n1:]
 
     def mismatch(self) -> np.ndarray:
-        """Вектор небалансов w = S_расч − S_зад(U), МВт / Мвар."""
+        """Вектор невязок f = S_расч − S_зад(U), МВт / Мвар."""
         U = self.U
         dS = U * np.conj(self.net.Y @ U) - self.net.S_spec(self.Vm)
         return np.concatenate([dS[self.pvpq].real, dS[self.pq].imag])
 
     def jacobian(self) -> np.ndarray:
-        """Матрица Якоби J = ∂w/∂x:
+        """Матрица Якоби J = ∂f/∂x:
 
             | ∂P/∂δ  ∂P/∂U |
             | ∂Q/∂δ  ∂Q/∂U |
@@ -328,42 +200,42 @@ class _PolarState:
         return np.concatenate([np.ones(self.n1), self.unom])
 
 
-def newton(net: Network, tol: float = 1e-4, max_iter: int = 50,
+def newton(net: Network, tol: float = EPS, max_iter: int = 50,
            U0: np.ndarray | None = None) -> PowerFlowResult:
     """Метод Ньютона–Рафсона (полярные координаты).
 
     На каждой итерации нелинейные уравнения небалансов линеаризуются
     в текущей точке и решается линейная система
 
-        J(x_k) · Δx = −w(x_k),     x_{k+1} = x_k + Δx.
+        J(x_k) · Δx = −f(x_k),     x_{k+1} = x_k + Δx.
 
-    Критерий окончания: max|w| < tol, МВА. Подробно — docs/methods.md.
+    Критерий окончания: max|f| < tol, МВА. Подробно — docs/methods.md.
     """
     st = _PolarState(net, U0)
     history = []
-    w = st.mismatch()
+    f = st.mismatch()
     for k in range(max_iter + 1):
-        err = np.max(np.abs(w), initial=0.0)
+        err = np.max(np.abs(f), initial=0.0)
         history.append(err)
         if err < tol:
             return PowerFlowResult(net, st.U, True, k, "Метод Ньютона", history)
         if k == max_iter or not err < 1e10:   # процесс расходится
             break
         try:
-            dx = np.linalg.solve(st.jacobian(), -w)
+            dx = np.linalg.solve(st.jacobian(), -f)
         except np.linalg.LinAlgError:          # вырожденная матрица Якоби
             break
         st.apply(dx)
-        w = st.mismatch()
+        f = st.mismatch()
     return PowerFlowResult(net, st.U, False, k, "Метод Ньютона", history)
 
 
-def gradient(net: Network, tol: float = 1e-4, max_iter: int = 20000,
+def gradient(net: Network, tol: float = EPS, max_iter: int = 20000,
              U0: np.ndarray | None = None) -> PowerFlowResult:
     """Градиентный метод (метод наискорейшего спуска, движение по антиградиенту).
 
-    Режим ищется как минимум функции Φ(x) = ½·wᵀw. Её градиент
-    g = ∇Φ = Jᵀ·w. Шаг делается в сторону антиградиента:
+    Режим ищется как минимум функции Φ(x) = ½·fᵀf. Её градиент
+    g = ∇Φ = Jᵀ·f. Шаг делается в сторону антиградиента:
 
         x_{k+1} = x_k − h_k · g_k,
         h_k = (gᵀg) / ((J·g)ᵀ(J·g))   — оптимальный шаг (наискорейший спуск).
@@ -376,33 +248,33 @@ def gradient(net: Network, tol: float = 1e-4, max_iter: int = 20000,
     st = _PolarState(net, U0)
     D = st.scale()
     history = []
-    w = st.mismatch()
+    f = st.mismatch()
     for k in range(max_iter + 1):
-        err = np.max(np.abs(w), initial=0.0)
+        err = np.max(np.abs(f), initial=0.0)
         history.append(err)
         if err < tol:
             return PowerFlowResult(net, st.U, True, k, "Градиентный метод", history)
         if k == max_iter or not np.isfinite(err):
             break
         Jz = st.jacobian() * D          # якобиан по относительным переменным z
-        g = Jz.T @ w                    # градиент Φ
+        g = Jz.T @ f                    # градиент Φ
         Jg = Jz @ g
         if not Jg @ Jg > 0:
             break
         h = (g @ g) / (Jg @ Jg)         # оптимальная длина шага
         st.apply(-h * g * D)            # шаг по антиградиенту, обратно в кВ
-        w = st.mismatch()
+        f = st.mismatch()
     return PowerFlowResult(net, st.U, False, k, "Градиентный метод", history)
 
 
-def levenberg_marquardt(net: Network, tol: float = 1e-4, max_iter: int = 100,
+def levenberg_marquardt(net: Network, tol: float = EPS, max_iter: int = 100,
                         U0: np.ndarray | None = None, lam: float = 1e-3,
                         nu: float = 10.0) -> PowerFlowResult:
     """Метод Левенберга–Марквардта.
 
     Шаг находится из системы
 
-        (JᵀJ + λ·diag(JᵀJ)) · Δx = −Jᵀw.
+        (JᵀJ + λ·diag(JᵀJ)) · Δx = −Jᵀf.
 
     При малом λ это шаг метода Ньютона (Гаусса–Ньютона), при большом —
     короткий шаг по антиградиенту. Если Φ уменьшилась — шаг принимается,
@@ -410,27 +282,27 @@ def levenberg_marquardt(net: Network, tol: float = 1e-4, max_iter: int = 100,
     """
     st = _PolarState(net, U0)
     history = []
-    w = st.mismatch()
-    phi = 0.5 * w @ w
+    f = st.mismatch()
+    phi = 0.5 * f @ f
     for k in range(max_iter + 1):
-        err = np.max(np.abs(w), initial=0.0)
+        err = np.max(np.abs(f), initial=0.0)
         history.append(err)
         if err < tol:
             return PowerFlowResult(net, st.U, True, k, "Метод Левенберга–Марквардта", history)
         if k == max_iter:
             break
         J = st.jacobian()
-        A, g = J.T @ J, J.T @ w
+        A, g = J.T @ J, J.T @ f
         dA = np.diag(np.diag(A))
         for _ in range(50):             # подбор λ, пока Φ не уменьшится
             dx = np.linalg.solve(A + lam * dA, -g)
             Va, Vm = st.Va.copy(), st.Vm.copy()
             st.apply(dx)
-            w_new = st.mismatch()
-            phi_new = 0.5 * w_new @ w_new
+            f_new = st.mismatch()
+            phi_new = 0.5 * f_new @ f_new
             if phi_new < phi:
                 lam /= nu
-                w, phi = w_new, phi_new
+                f, phi = f_new, phi_new
                 break
             st.Va, st.Vm = Va, Vm       # откат шага
             lam *= nu
@@ -440,9 +312,6 @@ def levenberg_marquardt(net: Network, tol: float = 1e-4, max_iter: int = 100,
 
 
 METHODS: dict[str, Callable[..., PowerFlowResult]] = {
-    "gauss": gauss,
-    "gauss_seidel": gauss_seidel,
-    "inverse_matrix": inverse_matrix,
     "newton": newton,
     "gradient": gradient,
     "levenberg_marquardt": levenberg_marquardt,
@@ -464,8 +333,8 @@ def solve(net: Network, method: str | Callable[..., PowerFlowResult] = "newton",
     узел переводится в pq с Qг = qmin или qmax, и расчёт повторяется
     из найденной точки. Обратный переход (pq → pv) не моделируется.
     """
-    f = METHODS[method] if isinstance(method, str) else method
-    res = f(net, U0=U0, **kwargs)
+    run = METHODS[method] if isinstance(method, str) else method
+    res = run(net, U0=U0, **kwargs)
     limited: list[int] = []
     for _ in range(max_switches):
         if not (q_limits and res.converged):
@@ -482,6 +351,6 @@ def solve(net: Network, method: str | Callable[..., PowerFlowResult] = "newton",
             nodes.loc[i, "tip"] = "pq"
             nodes.loc[i, "qg"] = qmin[i] if Qg[i] < qmin[i] else qmax[i]
             limited.append(int(nodes.loc[i, "ny"]))
-        res = f(build_network(nodes, branches), U0=res.U, **kwargs)
+        res = run(build_network(nodes, branches), U0=res.U, **kwargs)
     res.q_limited = limited
     return res

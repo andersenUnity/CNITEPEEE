@@ -1,7 +1,9 @@
 """Задание 1. Схема замещения ЭЭС и уравнения её УР.
 Итерационные методы решения систем нелинейных узловых уравнений (СНАУ).
 
-Схема берётся из общей папки data/scheme (её же использует задание 2).
+Схема — три CSV из RastrWin3 в общей папке data/scheme (узлы, ветви,
+нагрузки); её же использует задание 2. Генерация — фактическая, полученная
+в RastrWin3 (иначе расчёты не сойдутся).
 
 Запуск:  uv run python lab01/main.py
 
@@ -9,8 +11,9 @@
     results.xlsx      — все таблицы (Y, режим, ветви, баланс, таблица 1);
     uur.txt           — система уравнений УР в численном виде (п. 4);
     convergence.png   — сходимость методов.
-Результаты RastrWin3 (п. 8) внесите в lab01/rastrwin.csv — шаблон
-создаётся при первом запуске.
+Результаты RastrWin3 (п. 8) берутся из выгрузки (столбцы V узлов, P_нач,
+Q_нач, I ветвей), а если их там нет — из lab01/rastrwin.csv (шаблон
+создаётся при первом запуске).
 """
 
 from pathlib import Path
@@ -29,14 +32,13 @@ HERE = Path(__file__).parent
 OUT = HERE / "results"
 RASTR = HERE / "rastrwin.csv"
 
-# Методы для таблицы 1 (не менее трёх, один из них — метод Ньютона).
-# Доступно: gauss, gauss_seidel, inverse_matrix, newton, gradient, levenberg_marquardt
+# Методы для таблицы 1 (не менее трёх, один из них — метод Ньютона)
 TABLE_METHODS = {
     "Метод Ньютона": "newton",
-    "Метод Зейделя": "gauss_seidel",
+    "Градиентный метод": "gradient",
     "Метод Левенберга–Марквардта": "levenberg_marquardt",
 }
-TOL = 1e-4  # точность: кВ (Гаусс, Зейдель, обр. матрица) или МВА (остальные)
+TOL = 0.001  # точность ε: max|f_i| < ε, МВА (f — вектор невязок)
 
 pd.set_option("display.precision", 3)
 pd.set_option("display.width", 200)
@@ -49,7 +51,7 @@ def section(title: str) -> None:
 
 
 # --- пп. 1–2. Схема замещения и её параметры -------------------------------
-net = pf.load_scheme()
+net = pf.load_scheme(generation="actual")   # генерация — фактическая из RastrWin3
 nodes, branches = net.source_tables()
 section("Пп. 1–2. Параметры схемы замещения")
 print(nodes[["ny", "name", "tip", "unom", "pn", "qn", "nsx", "pg", "vzd", "qmin", "qmax", "bsh"]]
@@ -82,8 +84,9 @@ section("П. 6. Режим (метод Ньютона): узлы")
 print(ref.node_table())
 section("П. 6. Перетоки мощности и токи в ветвях")
 print(ref.branch_table())
-Sb = ref.S_gen[net.slack].sum()
-print(f"\nМощность базисно-балансирующего узла: {Sb.real:.2f} МВт, {Sb.imag:.2f} Мвар")
+print("\nМощность базисно-балансирующего узла:")
+slack = report.slack_check(ref)
+print(slack)
 
 # --- п. 7. Баланс мощностей -------------------------------------------------
 section("П. 7. Проверка по балансу мощностей")
@@ -92,8 +95,10 @@ print(balance)
 
 # --- пп. 8–9. Сравнение с RastrWin3, таблица 1 ------------------------------
 section("Пп. 8–9. Таблица 1 — сравнение методов и RastrWin3")
-rastr = None
-if RASTR.exists():
+rastr = report.rastr_results(net)        # из выгрузки RastrWin3, если есть
+if rastr is not None:
+    print("Результаты RastrWin3 взяты из файлов data/scheme")
+elif RASTR.exists():
     rastr = report.read_rastr(RASTR)
     if rastr.isna().all().all():
         rastr = None
@@ -105,7 +110,7 @@ chosen = {label: all_results[m] for label, m in TABLE_METHODS.items()}
 table1 = report.comparison_table(chosen, rastr)
 print(table1)
 sheets = {
-    "Узлы": ref.node_table(), "Ветви": ref.branch_table(), "Баланс": balance,
+    "Узлы": ref.node_table(), "Ветви": ref.branch_table(), "Баланс": balance, "БУ": slack,
     "Таблица 1": table1, "Матрица Y (G)": Y.apply(np.real), "Матрица Y (B)": Y.apply(np.imag),
     "Итерации": pd.DataFrame({r.method: pd.Series(r.history) for r in all_results.values()}),
 }

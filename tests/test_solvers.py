@@ -67,10 +67,23 @@ def test_pv_node():
     ref = pf.newton(net, tol=1e-9)
     assert ref.converged
     assert np.isclose(abs(ref.U[1]), 112.0)
-    for name in ("gauss_seidel", "inverse_matrix", "gauss", "gradient", "levenberg_marquardt"):
+    for name in ("gradient", "levenberg_marquardt"):
         res = pf.METHODS[name](net, tol=1e-8)
         assert res.converged, name
         assert np.allclose(res.U, ref.U, atol=1e-4), name
+
+
+def test_only_three_methods():
+    assert list(pf.METHODS) == ["newton", "gradient", "levenberg_marquardt"]
+
+
+def test_default_tolerance(net):
+    """ε = 0,001: итерации заканчиваются, когда max|f| < 0,001 МВА."""
+    assert pf.EPS == 0.001
+    for name, method in pf.METHODS.items():
+        res = method(net)
+        assert res.history[-1] < 0.001, name
+        assert res.iterations == 0 or res.history[-2] >= 0.001, name
 
 
 def test_gradient_slower_than_newton(net):

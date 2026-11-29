@@ -11,7 +11,14 @@ from powerflow.solvers import _PolarState
 
 @pytest.fixture(scope="module")
 def net():
-    return pf.load_scheme()
+    """Генераторы с АРВ (pv-узлы) — для проверок пределов Q и утяжеления."""
+    return pf.load_scheme(generation="regulated")
+
+
+@pytest.fixture(scope="module")
+def net_actual():
+    """Фактическая генерация из RastrWin3 (как в задании 1)."""
+    return pf.load_scheme(generation="actual")
 
 
 @pytest.fixture(scope="module")
@@ -82,9 +89,9 @@ def test_q_limits(net):
 
 
 def test_table1(net, ref, tmp_path):
-    t = report.comparison_table({"Ньютон": ref, "Зейдель": pf.solve(net, "gauss_seidel")})
+    t = report.comparison_table({"Ньютон": ref, "Градиентный": pf.solve(net, "gradient")})
     assert len(t) == len(net.branches) + 3                 # ветви + 3 нагрузки
-    assert set(t.columns.get_level_values(0)) == {"Ньютон", "Зейдель"}
+    assert set(t.columns.get_level_values(0)) == {"Ньютон", "Градиентный"}
     p = report.rastr_template(net, tmp_path / "r.csv")
     r = report.read_rastr(p)
     r[["I", "P", "Q", "U"]] = report.element_table(ref)[["I, А", "P, МВт", "Q, Мвар", "U, кВ"]].to_numpy()
@@ -126,3 +133,71 @@ def test_weighting_finds_limit(net):
     # чуть дальше предела режим не рассчитывается
     beyond = pf.solve(traj.apply(net, t_lim + 1.0), U0=w.limit_result.U)
     assert not beyond.converged or np.abs(beyond.U).min() < 0.5 * net.unom.min()
+
+
+# --- чтение трёх CSV из RastrWin3 ------------------------------------------
+
+
+def test_actual_generation_matches_regulated(net, net_actual, ref):
+    """С фактической генерацией из RastrWin3 режим тот же, что с АРВ:
+    генераторы выходят на заданное напряжение, мощность БУ совпадает."""
+    assert len(net_actual.pv) == 0
+    for name in pf.METHODS:
+        res = pf.solve(net_actual, name)
+        assert res.converged, name
+        assert np.allclose(res.U, ref.U, atol=0.01), name
+    res = pf.solve(net_actual)
+    chk = report.slack_check(res)
+    assert abs(chk["ΔP, МВт"]).max() < 0.05 and abs(chk["ΔQ, Мвар"]).max() < 0.05
+
+
+def test_rastr_sign_convention(net):
+    """В файлах — знаки RastrWin3 (линии B < 0, трансформаторы B > 0, БСК Bш < 0);
+    в расчёте — аналитические (ёмкостная +, индуктивная −)."""
+    br = net.branches.set_index("name")
+    assert br.loc["Л-1", "b"] == 264 and br.loc["АТ-1", "b"] == -18.9
+    assert net.nodes.set_index("ny").loc[4, "bsh"] == 2066
+
+
+def _write(path, text, enc="utf-8"):
+    path.write_bytes(text.encode(enc))
+    return path
+
+
+def test_read_rastr_field_names_and_formats(tmp_path):
+    """Заголовки-коды полей RastrWin3, разделитель «,», cp1251, отключённая ветвь,
+    результаты RastrWin3 в выгрузке, нагрузки из отдельного файла."""
+    _write(tmp_path / "nodes.csv",
+           "sta,tip,ny,name,uhom,pg,qg,vzd,bsh,vras,delta\n"
+           "0,0,1,Система,110,,,115,,115,0\n"
+           "0,1,2,ПС,110,,,,-100,110.5,-2.1\n", "cp1251")
+    _write(tmp_path / "branches.csv",
+           "sta,tip,ip,iq,np,name,r,x,b,ktr,pl_ip,ql_ip,ib\n"
+           "0,0,1,2,0,Л-1,5,10,-50,,20.1,10.2,113\n"
+           "1,0,1,2,1,Л-2,5,10,-50,,0,0,0\n", "cp1251")
+    _write(tmp_path / "loads.csv", "ny,pn,qn,nsx\n2,12,6,0\n2,8,4,0\n", "cp1251")
+    net = pf.load_scheme(tmp_path)
+    assert len(net.branches) == 1                     # отключённая ветвь исключена
+    assert net.branches["b"].iloc[0] == 50            # знак перевёрнут
+    assert net.nodes["bsh"].iloc[1] == 100
+    assert net.Sn[1] == 20 + 10j                       # нагрузки узла просуммированы
+    r = report.rastr_results(net)
+    assert r.loc["Л-1", "I"] == 113 and r.loc["Л-1", "U"] == 115
+    assert np.isclose(r.loc["Нагрузка 2 (ПС)", "U"], 110.5)
+    assert pf.solve(net).converged
+
+
+def test_read_semicolon_decimal_comma(tmp_path):
+    _write(tmp_path / "nodes.csv",
+           "\ufeffО;Тип;Номер;U_ном;P_н;Q_н;V_зд\n0;База;1;10,5;;;10,5\n0;Нагр;2;10;1,5;0,7;\n")
+    _write(tmp_path / "branches.csv", "О;Тип;N_нач;N_кон;R;X;B;Кт/r\n0;ЛЭП;1;2;0,5;0,8;;\n")
+    net = pf.load_scheme(tmp_path)                    # без loads.csv — нагрузка из узлов
+    assert net.unom[0] == 10.5 and net.Sn[1] == 1.5 + 0.7j
+    assert pf.solve(net).converged
+
+
+def test_missing_columns_message(tmp_path):
+    _write(tmp_path / "nodes.csv", "Номер;Что-то\n1;2\n")
+    _write(tmp_path / "branches.csv", "N_нач;N_кон;R;X\n1;2;1;1\n")
+    with pytest.raises(ValueError, match="не найдены столбцы"):
+        pf.load_scheme(tmp_path)

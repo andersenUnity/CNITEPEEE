@@ -180,3 +180,46 @@ def uur_equations(net: Network, digits: int = 4) -> str:
     lines.append("δij = δi − δj; G, B — См; U — кВ; правые части — Pг − Pн, Qг − Qн при Uном, "
                  "МВт/Мвар (с СХН нагрузка зависит от U).")
     return "\n".join(lines)
+
+
+def rastr_results(net: Network) -> pd.DataFrame | None:
+    """Результаты RastrWin3 из выгрузки (если в CSV были столбцы V узлов и
+    P_нач, Q_нач, I ветвей) в формате element_table: I, P, Q, U.
+
+    Возвращает None, если результатов в файлах нет — тогда их вносят вручную
+    в шаблон rastr_template().
+    """
+    nd, br = net.nodes, net.branches
+    if "u_rastr" not in nd or nd["u_rastr"].isna().all():
+        return None
+    U = nd["u_rastr"].to_numpy(dtype=float)
+    has_flows = {"p_ip_rastr", "q_ip_rastr"} <= set(br.columns)
+    i_col = next((c for c in ("i_ip_rastr", "i_max_rastr") if c in br), None)
+    lines, trs = [], []
+    for row in br.itertuples():
+        rec = {"I": getattr(row, i_col) if i_col else np.nan,
+               "P": row.p_ip_rastr if has_flows else np.nan,
+               "Q": row.q_ip_rastr if has_flows else np.nan,
+               "U": U[row.i]}
+        (trs if is_transformer(row) else lines).append(rec)
+    Sl = net.load(U)
+    loads = [{"I": abs(Sl[i]) / (SQRT3 * U[i]) * 1e3, "P": Sl[i].real, "Q": Sl[i].imag, "U": U[i]}
+             for i, nd_row in enumerate(nd.itertuples()) if nd_row.pn or nd_row.qn]
+    names = sum(_element_names(net), [])
+    return pd.DataFrame(lines + loads + trs, index=pd.Index(names, name="element"))
+
+
+def slack_check(res: PowerFlowResult) -> pd.DataFrame:
+    """Мощность базисно-балансирующего узла: расчёт и RastrWin3 (из файла узлов)."""
+    net = res.network
+    rows = []
+    for i in net.slack:
+        nd = net.nodes.iloc[i]
+        S = res.S_gen[i]
+        rows.append({"Узел": int(nd["ny"]), "P расчёт, МВт": S.real, "Q расчёт, Мвар": S.imag,
+                     "P RastrWin, МВт": nd.get("pg_rastr", np.nan),
+                     "Q RastrWin, Мвар": nd.get("qg_rastr", np.nan)})
+    df = pd.DataFrame(rows).set_index("Узел")
+    df["ΔP, МВт"] = df["P расчёт, МВт"] - df["P RastrWin, МВт"]
+    df["ΔQ, Мвар"] = df["Q расчёт, Мвар"] - df["Q RastrWin, Мвар"]
+    return df
