@@ -29,8 +29,8 @@
 4. **Результаты RastrWin3** (если есть в файлах: V, Delta узлов; P_нач, Q_нач,
    P_кон, Q_кон, I ветвей) сохраняются в столбцах *_rastr и используются для
    сравнения (report.rastr_results, report.node_comparison,
-   report.flow_comparison). P_кон, Q_кон — мощность в конце ветви в
-   направлении от начала к концу (как Pкон в branch_table).
+   report.flow_comparison). Знак перетоков RastrWin3 обратный (положительное
+   направление — от конца ветви к началу), при чтении он меняется.
 """
 
 from __future__ import annotations
@@ -45,7 +45,8 @@ import pandas as pd
 from .network import Network, build_network
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_SCHEME = ROOT / "data" / "scheme"
+DEFAULT_SCHEME = ROOT / "data" / "scheme"     # рабочая схема (выгрузка RastrWin3)
+EXAMPLE_SCHEME = ROOT / "data" / "example"    # схема-пример (для тестов)
 FILES = {"nodes": "nodes.csv", "branches": "branches.csv", "loads": "loads.csv"}
 
 # Внутреннее имя столбца → возможные заголовки в файле
@@ -141,18 +142,23 @@ def _read_csv(path: Path, kind: str) -> pd.DataFrame:
     sep = max((";", "\t", ","), key=lines[0].count)
     known = {_norm(a) for names in _ALIASES_BY_KIND[kind].values() for a in names}
     has_header = any(_norm(c) in known for c in lines[0].split(sep))
-    df = pd.read_csv(_io.StringIO("\n".join(lines)), sep=sep, dtype=str,
-                     keep_default_na=False, skipinitialspace=True,
-                     header=0 if has_header else None)
-    if not has_header:
-        fields = DEFAULT_FIELDS[kind]
-        if df.shape[1] != len(fields):
-            raise ValueError(
-                f"{path.name}: нет строки заголовков, а столбцов {df.shape[1]} вместо "
-                f"{len(fields)}. Выгрузите с «Переписать (заголовки)» или с полями "
-                f"в порядке: {','.join(fields)}")
-        df.columns = fields
-    return df
+    if has_header:
+        return pd.read_csv(_io.StringIO("\n".join(lines)), sep=sep, dtype=str,
+                           keep_default_na=False, skipinitialspace=True)
+    fields = DEFAULT_FIELDS[kind]
+    rows = [ln.split(sep) for ln in lines]
+    good = [r for r in rows if len(r) == len(fields)]
+    bad = [k + 1 for k, r in enumerate(rows) if len(r) != len(fields)]
+    if not good:
+        counts = sorted({len(r) for r in rows})
+        raise ValueError(
+            f"{path.name}: нет строки заголовков, а столбцов {', '.join(map(str, counts))} "
+            f"вместо {len(fields)}. Выгрузите с полями в порядке: {','.join(fields)}")
+    if bad:
+        warnings.warn(f"{path.name}: пропущены строки {bad} — в них не {len(fields)} полей "
+                      "(остатки прошлой выгрузки? выгружайте в режиме «Переписать»)",
+                      stacklevel=3)
+    return pd.DataFrame([[c.strip() for c in r] for r in good], columns=fields)
 
 
 def _rename(df: pd.DataFrame, aliases: dict[str, list[str]], kind: str, path: Path) -> pd.DataFrame:
@@ -263,6 +269,12 @@ def read_tables(path: str | Path = DEFAULT_SCHEME, *, generation: str = "actual"
     for c in ("g", "b", "ktr"):
         br[c] = br[c].fillna(0.0) if c in br else 0.0
     br["b"] = 0.0 - br["b"]                                 # знак: RastrWin3 → аналитика
+    # Перетоки RastrWin3 положительны в направлении от конца ветви к началу:
+    # pl_ip = −(мощность из узла начала в ветвь), pl_iq = −(мощность, пришедшая
+    # в узел конца). Приводим к Pнач/Pкон branch_table (направление ip → iq).
+    for c in ("p_ip_rastr", "q_ip_rastr", "p_iq_rastr", "q_iq_rastr"):
+        if c in br:
+            br[c] = 0.0 - br[c]
     switch = (br["r"].fillna(0) == 0) & (br["x"].fillna(0) == 0)
     if switch.any():
         warnings.warn(f"Ветви с нулевым сопротивлением (выключатели): "
@@ -271,6 +283,9 @@ def read_tables(path: str | Path = DEFAULT_SCHEME, *, generation: str = "actual"
         br.loc[switch, "x"] = 0.01
     if "name" not in br:
         br["name"] = ""
+    # RastrWin3 составляет название ветви из имён узлов: « - », если их нет
+    br["name"] = br["name"].fillna("").astype(str).str.strip().where(
+        lambda n: n.str.strip(" -") != "", "")
     if "np" in br:   # параллельные ветви — номер в названии, если его нет
         dup = br.duplicated(["ip", "iq"], keep=False) & (br["name"] == "")
         br.loc[dup, "name"] = [f"{a}-{b} ({int(n or 0)})"

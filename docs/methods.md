@@ -369,7 +369,7 @@ J_z = J · D,   D = diag(1, …, 1, U_ном,1, …, U_ном,m),   Δx = D · �
 
 ## 6. Сравнение методов
 
-Схема-пример `data/scheme` (7 узлов, 8 ветвей, СХН, фактическая генерация из
+Схема-пример `data/example` (7 узлов, 8 ветвей, СХН, фактическая генерация из
 RastrWin3), плоский старт, ε = 0,001 МВА:
 
 | Метод | Итераций | Скорость сходимости | Решение СЛАУ на итерации |
@@ -385,7 +385,7 @@ RastrWin3), плоский старт, ε = 0,001 МВА:
 ```python
 import powerflow as pf
 
-net = pf.load_scheme()                     # три CSV RastrWin3 из data/scheme
+net = pf.load_scheme("data/example")       # три CSV RastrWin3
 
 res = pf.newton(net)                       # ε = 0,001 МВА по умолчанию
 print(res, res.history)                    # max|f| на каждой итерации
@@ -396,7 +396,7 @@ U0[net.pq] *= 0.7
 pf.levenberg_marquardt(net, U0=U0)
 
 # Утяжеление: генераторы с АРВ, нагрузка ПС-6 увеличена на t МВт
-reg = pf.load_scheme(generation="regulated")
+reg = pf.load_scheme("data/example", generation="regulated")
 heavy = pf.Trajectory("ВИР", dpn={6: 1}).apply(reg, 300)
 for name, method in pf.METHODS.items():
     res = method(heavy)

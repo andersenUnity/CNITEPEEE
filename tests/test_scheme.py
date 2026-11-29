@@ -1,4 +1,4 @@
-"""Тесты общей части на схеме-примере data/scheme: СХН, пределы Q, отчёты."""
+"""Тесты общей части на схеме-примере data/example: СХН, пределы Q, отчёты."""
 
 import numpy as np
 import pandas as pd
@@ -6,19 +6,20 @@ import pytest
 
 import powerflow as pf
 from powerflow import report
+from powerflow.io import EXAMPLE_SCHEME as EXAMPLE
 from powerflow.solvers import _PolarState
 
 
 @pytest.fixture(scope="module")
 def net():
     """Генераторы с АРВ (pv-узлы) — для проверок пределов Q и утяжеления."""
-    return pf.load_scheme(generation="regulated")
+    return pf.load_scheme(EXAMPLE, generation="regulated")
 
 
 @pytest.fixture(scope="module")
 def net_actual():
     """Фактическая генерация из RastrWin3 (как в задании 1)."""
-    return pf.load_scheme(generation="actual")
+    return pf.load_scheme(EXAMPLE, generation="actual")
 
 
 @pytest.fixture(scope="module")
@@ -255,3 +256,17 @@ def test_headerless_wrong_column_count(tmp_path):
     _write(tmp_path / "branches.csv", "0;ЛЭП;; - ;;;;;;;;;;\r\n", "cp1251")
     with pytest.raises(ValueError, match="столбцов 14 вместо 17"):
         pf.load_scheme(tmp_path)
+
+
+def test_skip_rows_left_from_previous_export(tmp_path):
+    """Режим «Дополнить»: в файле остались строки прошлой выгрузки с другим
+    числом полей — они пропускаются с предупреждением."""
+    _write(tmp_path / "nodes.csv", "0;База;1;;110;;;115;;;;;115;0\r\n0;Нагр;2;;110;;;;;;;;;\r\n", "cp1251")
+    _write(tmp_path / "branches.csv",
+           "0;ЛЭП;; - ;;;;;;;;;;\r\n"
+           "0;ЛЭП;1;2;0; - ;5;20;;-100;;-10;-5;-9.9;-5.5;55;56\r\n", "cp1251")
+    _write(tmp_path / "loads.csv", "2;;10;5;0\r\n", "cp1251")
+    with pytest.warns(UserWarning, match=r"пропущены строки \[1\]"):
+        net = pf.load_scheme(tmp_path)
+    assert len(net.branches) == 1 and net.branches["name"].iloc[0] == ""
+    assert net.branches["p_ip_rastr"].iloc[0] == 10      # знак перетока RastrWin3 перевёрнут
