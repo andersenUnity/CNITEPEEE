@@ -1,6 +1,7 @@
 """Общая часть лабораторных: расчёт установившихся и предельных режимов ЭЭС.
 
 Модули:
+    core      — расчётное ядро: методы на массивах numpy (без классов);
     network   — схема сети, матрица узловых проводимостей Y;
     loads     — статические характеристики нагрузки (СХН);
     solvers   — методы Ньютона, градиентный, Левенберга–Марквардта; пределы Q;
@@ -10,7 +11,7 @@
     io        — загрузка схемы из трёх CSV RastrWin3 (узлы, ветви, нагрузки).
 """
 
-from . import io, loads, report
+from . import core, io, loads, report
 from .io import load_scheme, read_tables, save_excel
 from .network import PQ, PV, SLACK, Network, admittance_matrix, build_network
 from .solvers import (
@@ -25,28 +26,9 @@ from .solvers import (
 from .weighting import Section, Trajectory, WeightingResult, region_boundary, weigh
 
 __all__ = [
-    "EPS",
-    "METHODS",
-    "PQ",
-    "PV",
-    "SLACK",
-    "Network",
-    "PowerFlowResult",
-    "Section",
-    "Trajectory",
-    "WeightingResult",
-    "admittance_matrix",
-    "build_network",
-    "gradient",
-    "io",
-    "levenberg_marquardt",
-    "load_scheme",
-    "loads",
-    "newton",
-    "read_tables",
-    "region_boundary",
-    "report",
-    "save_excel",
-    "solve",
-    "weigh",
+    "core", "io", "loads", "report",
+    "load_scheme", "read_tables", "save_excel",
+    "PQ", "PV", "SLACK", "Network", "admittance_matrix", "build_network",
+    "EPS", "METHODS", "PowerFlowResult", "solve", "newton", "gradient", "levenberg_marquardt",
+    "Section", "Trajectory", "WeightingResult", "region_boundary", "weigh",
 ]

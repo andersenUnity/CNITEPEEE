@@ -6,7 +6,7 @@ import pytest
 import powerflow as pf
 from powerflow import report
 from powerflow.io import EXAMPLE_SCHEME as EXAMPLE
-from powerflow.solvers import _PolarUnknowns
+from powerflow import core
 
 
 @pytest.fixture(scope="module")
@@ -48,17 +48,21 @@ def test_all_methods_on_scheme(net, reference, name):
 
 def test_jacobian_with_load_characteristics(net, reference):
     """Аналитическая матрица Якоби (с СХН) совпадает с численной (конечные разности)."""
-    unknowns = _PolarUnknowns(net, reference.U * 1.01)
-    J = unknowns.jacobian()
-    n_unknowns = J.shape[1]
-    f_base, increment = unknowns.mismatch(), 1e-6
-    J_numeric = np.zeros_like(J)
-    for column in range(n_unknowns):
-        dx = np.zeros(n_unknowns)
-        dx[column] = increment
-        unknowns.apply(dx)
-        J_numeric[:, column] = (unknowns.mismatch() - f_base) / increment
-        unknowns.apply(-dx)
+    U = reference.U * 1.01
+    J = core.jacobian(net.Y, U, net.pv_idx, net.pq_idx, net.dS_specified_dU)
+    angle_idx, pq = np.concatenate([net.pv_idx, net.pq_idx]), net.pq_idx
+    delta, U_abs = np.angle(U), np.abs(U)
+
+    def residuals(x):
+        d, m = delta.copy(), U_abs.copy()
+        d[angle_idx] = x[:len(angle_idx)]
+        m[pq] = x[len(angle_idx):]
+        return core.mismatch(net.Y, core.voltages(d, m), net.S_specified, net.pv_idx, pq)
+
+    x0 = np.concatenate([delta[angle_idx], U_abs[pq]])
+    f_base, increment = residuals(x0), 1e-6
+    J_numeric = np.column_stack([(residuals(x0 + increment * np.eye(len(x0))[k]) - f_base)
+                                 / increment for k in range(len(x0))])
     assert np.allclose(J, J_numeric, rtol=1e-4, atol=1e-3)
 
 
@@ -296,3 +300,27 @@ def test_read_export_with_field_codes(tmp_path):
     assert net.branches["p_ip_rastr"].iloc[0] == pytest.approx(41.2)   # знак RastrWin3 перевёрнут
     assert report.rastr_results(net).attrs["current"] == "start"      # есть ib — ток начала
     assert pf.solve(net).converged
+
+
+def test_warn_admittances_in_siemens(tmp_path):
+    """Проводимости, выгруженные в См (Z(...) в макросе), а не в мкСм — предупреждение."""
+    _write(tmp_path / "nodes.csv",
+           "sta;tip;ny;uhom;vzd;bsh\r\n0;База;1;110;115;0\r\n0;Нагр;2;10;0;-0.2721\r\n", "cp1251")
+    _write(tmp_path / "branches.csv",
+           "sta;tip;ip;iq;r;x;b;ktr\r\n0;ЛЭП;1;2;5;20;-0.0001;0\r\n", "cp1251")
+    with pytest.warns(UserWarning, match="в См"):
+        pf.load_scheme(tmp_path)
+
+
+def test_disconnected_branch(net):
+    """Отключённая ветвь (sta = 1) не входит в матрицу Y; если узел остался без
+    связи с базисным — он исключается с предупреждением, как в RastrWin3."""
+    nodes, branches = net.source_tables()
+    without_line = pf.build_network(nodes, branches[~((branches["ip"] == 1) & (branches["iq"] == 3))])
+    i, j = without_line.node_index(1), without_line.node_index(3)
+    assert without_line.Y[i, j] == 0 and pf.solve(without_line).converged
+    without_transformer = branches[~((branches["ip"] == 2) & (branches["iq"] == 7))]  # отрезает Г-7
+    with pytest.warns(UserWarning, match=r"Узлы \[7\]"):
+        islanded = pf.build_network(nodes, without_transformer)
+    assert 7 not in islanded.nodes["ny"].tolist()
+    assert pf.solve(islanded).converged

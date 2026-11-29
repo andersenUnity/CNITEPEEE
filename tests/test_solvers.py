@@ -113,3 +113,30 @@ def test_infeasible_mode(net):
     assert not gradient_result.converged and not marquardt_result.converged
     assert gradient_result.history[-1] > 1 and marquardt_result.history[-1] > 1
     assert np.allclose(gradient_result.U, marquardt_result.U, atol=0.1)
+
+
+def test_phase_shifting_transformer():
+    """Комплексный Кт (фазоповоротный трансформатор): Y несимметрична,
+    Yjj = y/|Кт|², Yij = −y/Кт, Yji = −y/conj(Кт); мощность через идеальный
+    трансформатор не теряется — потери только в сопротивлении."""
+    shift = np.deg2rad(10)
+    ratio = 0.0868 * np.exp(1j * shift)
+    nodes = pd.DataFrame({"ny": [1, 2], "tip": ["slack", "pq"], "unom": [110, 10],
+                          "vzd": [115, None], "pn": [0, 20], "qn": [0, 8]})
+    branches = pd.DataFrame({"ip": [1], "iq": [2], "r": [0.37], "x": [12.3],
+                             "ktr": [ratio.real], "kti": [ratio.imag]})
+    net = pf.build_network(nodes, branches)
+    y = 1 / complex(0.37, 12.3)
+    assert np.isclose(net.Y[1, 1], y / abs(ratio) ** 2)
+    assert np.isclose(net.Y[0, 1], -y / ratio) and np.isclose(net.Y[1, 0], -y / np.conj(ratio))
+    assert not np.isclose(net.Y[0, 1], net.Y[1, 0])            # несимметрична
+    result = pf.solve(net, tol=1e-9)
+    assert result.converged
+    flow = result.branch_flows()[0]
+    I_series = flow["Ii"]                                      # ток через сопротивление (шунта нет)
+    assert np.isclose(flow["Sij"] + flow["Sji"], abs(I_series) ** 2 * complex(0.37, 12.3))
+    # угол напряжения узла 2 сдвинут примерно на угол Кт
+    real_net = pf.build_network(nodes, branches.assign(kti=0.0, ktr=abs(ratio)))
+    real_result = pf.solve(real_net, tol=1e-9)
+    angle_difference = np.angle(result.U[1]) - np.angle(real_result.U[1])
+    assert np.isclose(angle_difference, shift, atol=1e-6)

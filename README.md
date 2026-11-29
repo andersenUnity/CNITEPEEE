@@ -15,17 +15,22 @@ data/example/         схема-пример (на ней работают те
 src/powerflow/        ОБЩАЯ часть — библиотека расчётов
     network.py          схема, матрица узловых проводимостей Y
     loads.py            статические характеристики нагрузки (СХН)
-    solvers.py          методы Ньютона, градиентный, Левенберга–Марквардта; пределы Q (АРВ)
+    core.py             РАСЧЁТНОЕ ЯДРО: методы Ньютона, градиентный, Левенберга–Марквардта
+                        только на массивах numpy (Y, S, U0, индексы pv/pq), без классов
+    solvers.py          те же методы для схемы сети (обёртки над core); пределы Q (АРВ)
     report.py           баланс мощностей, таблица 1, система УУР, сравнение с RastrWin3
     weighting.py        контролируемые сечения, ВИР, утяжеление, граница области
     plotting.py         график области устойчивости
     io.py               чтение трёх CSV RastrWin3 (знаки b, фактическая генерация)
 lab01/                Задание 1 — установившийся режим, методы решения СНАУ
+    rastr/              вариант 1: данные из выгрузки RastrWin3, таблицы для отчёта
+    manual/             вариант 2: матрицы Y, S, U0 вручную, расчёт функциями core
 lab02/                Задание 2 — предельные режимы, область устойчивости
 docs/
     assignment.md       задание (расшифровка методички)
     methods.md          алгоритмы методов, базисно-балансирующий узел, СХН, АРВ
     weighting.md        КС, ВИР, алгоритм утяжеления
+examples/             пример: матрицы вручную → расчёт функциями core
 tests/                тесты общей части
 ```
 
@@ -66,7 +71,8 @@ pip install -e .
    uv run pytest tests/test_scheme.py
    ```
 
-2. **Задание 1:** `uv run python lab01/main.py` — см. [lab01/README.md](lab01/README.md).
+2. **Задание 1:** `uv run python lab01/rastr/main.py` (данные из RastrWin3) или
+   `uv run python lab01/manual/main.py` (матрицы вручную) — см. [lab01/README.md](lab01/README.md).
 3. **Задание 2:** `uv run python lab02/main.py` — см. [lab02/README.md](lab02/README.md).
 
 Результаты пишутся в `labNN/results/` (в git не попадают — генерируются заново).
@@ -104,6 +110,26 @@ print(res.node_table())                   # U, δ, генерация, нагр�
 print(res.branch_table())                 # перетоки, потери, токи
 print(pf.report.power_balance(res))       # проверка по балансу мощностей
 ```
+
+## Расчёт по матрицам вручную (без схемы и классов)
+
+Расчётное ядро `powerflow.core` ничего не знает о схеме и RastrWin3: на вход —
+матрица `Y`, вектор задающих мощностей `S`, начальные напряжения `U0`, индексы
+генераторных `pv` и нагрузочных `pq` узлов; на выход — `(U, converged,
+iterations, history)`. Пример — [`examples/manual_matrices.py`](examples/manual_matrices.py):
+
+```python
+import numpy as np
+from powerflow import core
+
+Y = np.array([[...], [...], [...]])          # матрица проводимостей, См
+S = np.array([0, 40, -(50 + 25j)])           # Pг − Pн + j(Qг − Qн), МВА
+U0 = np.array([115, 112, 110], dtype=complex)
+U, converged, iterations, history = core.newton(Y, S, U0, pv=[1], pq=[2], tol=0.001)
+```
+
+Есть также `core.mismatch` (вектор невязок f), `core.jacobian` (матрица Якоби),
+`core.node_powers` (мощности узлов).
 
 ## Обозначения в коде
 
