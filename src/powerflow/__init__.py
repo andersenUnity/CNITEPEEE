@@ -8,12 +8,10 @@
     core      — методы Ньютона, градиентный, Левенберга–Марквардта на массивах numpy
                 (про объекты ничего не знает);
     model     — сборка Y, S(U), U0 из элементов, расчёт с пределами Q, перетоки;
-    report    — таблицы: узлы, ветви, баланс, таблица 1, сравнение с RastrWin3, УУР;
-    weighting — контролируемые сечения, ВИР, утяжеление режима;
-    plotting  — график области устойчивости.
+    report    — таблицы: узлы, ветви, баланс, таблица 1, сравнение с RastrWin3, УУР.
 """
 
-from . import core, elements, model, report, weighting
+from . import core, elements, model, report
 from .core import EPS
 from .elements import (
     Generator,
@@ -45,5 +43,4 @@ __all__ = [
     "report",
     "run_method",
     "solve",
-    "weighting",
 ]

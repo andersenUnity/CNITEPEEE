@@ -21,7 +21,7 @@ from __future__ import annotations
 import numpy as np
 
 from . import core
-from .elements import MICRO, Load, Scheme
+from .elements import MICRO, Scheme
 
 SQRT3 = np.sqrt(3)
 
@@ -37,7 +37,6 @@ __all__ = [
     "generator_Q",
     "run_method",
     "solve",
-    "with_changes",
 ]
 
 
@@ -214,24 +213,3 @@ def branch_flows(result: dict) -> list[dict]:
                       "start": branch.start, "end": branch.end, "kt": branch.kt,
                       "Ii": Ii, "Ij": Ij, "Sij": Ui * np.conj(Ii), "Sji": Uj * np.conj(Ij)})
     return flows
-
-
-def with_changes(scheme: Scheme, gen_P: dict | None = None, load_P: dict | None = None,
-                 keep_tg: bool = True) -> Scheme:
-    """Копия схемы с изменёнными мощностями (для утяжеления):
-    gen_P — {узел: новая Pг}, load_P — {узел: новая Pн} (Qн — пропорционально)."""
-    changed = scheme.copy()
-    for node, P in (gen_P or {}).items():
-        generator = changed.generator(node)
-        if generator is None:
-            raise ValueError(f"В узле {node} нет генератора")
-        generator.P = P
-    for node, P in (load_P or {}).items():
-        load = changed.load(node)
-        if load is None:
-            load = Load(node, 0.0, 0.0)
-            changed.add(load)
-        if keep_tg and load.P:
-            load.Q *= P / load.P
-        load.P = P
-    return changed

@@ -386,7 +386,6 @@ J_z = J · D,   D = diag(1, …, 1, U_ном,1, …, U_ном,m),   Δx = D · �
 
 ```python
 import powerflow as pf
-from powerflow import weighting
 
 from input.scheme import scheme            # input/scheme.py
 model = pf.build_model(scheme)             # Y, S(U), U0, pv, pq
@@ -399,11 +398,6 @@ U0 = model["U0"].copy()
 U0[model["pq"]] *= 0.8
 pf.run_method(model, "levenberg_marquardt", U0=U0)
 
-# Утяжеление: нагрузка узла 5 увеличена на t = 100 МВт
-heavy = pf.build_model(weighting.apply_trajectory(scheme, {"name": "ВИР", "dP_load": {5: 1}}, 100))
-for method in ("newton", "gradient", "levenberg_marquardt"):
-    r = pf.run_method(heavy, method)
-    print(r["method"], r["converged"], r["iterations"], r["history"][-1])
 ```
 
 Здесь методы вызываются напрямую (`run_method`) — **без учёта пределов Q
@@ -419,6 +413,3 @@ for method in ("newton", "gradient", "levenberg_marquardt"):
 ветвь). На схеме `input/scheme.py` так бывает при U0 = 0,7·Uном у нагрузочных
 узлов: напряжение узла 5 получается около 2 кВ. Поэтому расчёт начинают
 с плоского старта.
-
-Поиск предела — утяжеление режима, задание 2: `weighting.weigh()`,
-`lab02/main.py`.
