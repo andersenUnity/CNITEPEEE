@@ -20,18 +20,25 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from . import loads
+
 SLACK, PQ, PV = "slack", "pq", "pv"
 """Типы узлов:
     slack — базисно-балансирующий: заданы U и δ (базисный — точка отсчёта
             напряжений), P и Q определяются расчётом (балансирующий —
             покрывает небаланс мощности и потери в сети);
     pq    — нагрузочный: заданы P и Q;
-    pv    — генераторный: заданы P и модуль напряжения.
+    pv    — генераторный: заданы P и модуль напряжения (генератор с АРВ).
 Подробно — docs/methods.md, раздел 1."""
 
-_NODE_DEFAULTS = {"pn": 0.0, "qn": 0.0, "pg": 0.0, "qg": 0.0,
-                  "vzd": np.nan, "delta": 0.0, "gsh": 0.0, "bsh": 0.0}
-_BRANCH_DEFAULTS = {"g": 0.0, "b": 0.0, "ktr": 0.0}
+_NODE_DEFAULTS = {"name": "", "pn": 0.0, "qn": 0.0, "pg": 0.0, "qg": 0.0,
+                  "vzd": np.nan, "delta": 0.0, "gsh": 0.0, "bsh": 0.0,
+                  "nsx": 0, "qmin": -np.inf, "qmax": np.inf}
+_BRANCH_DEFAULTS = {"name": "", "g": 0.0, "b": 0.0, "ktr": 0.0}
+
+NODE_COLUMNS = ["ny", "name", "tip", "unom", "pn", "qn", "nsx", "pg", "qg",
+                "vzd", "qmin", "qmax", "delta", "gsh", "bsh"]
+BRANCH_COLUMNS = ["ip", "iq", "name", "r", "x", "g", "b", "ktr"]
 
 
 @dataclass
@@ -41,11 +48,19 @@ class Network:
     nodes: pd.DataFrame      # таблица узлов (порядок строк = порядок в матрице Y)
     branches: pd.DataFrame   # таблица ветвей (+ столбцы i, j — индексы узлов)
     Y: np.ndarray            # матрица узловых проводимостей, См
-    S: np.ndarray            # задающие мощности узлов (генерация − нагрузка), МВА
+    S: np.ndarray            # задающие мощности при U = Uном, МВА
     U0: np.ndarray           # начальное приближение напряжений, кВ
-    slack: np.ndarray        # индексы балансирующих узлов
+    slack: np.ndarray        # индексы базисно-балансирующих узлов
     pq: np.ndarray           # индексы нагрузочных узлов
     pv: np.ndarray           # индексы генераторных узлов
+
+    def __post_init__(self):
+        nd = self.nodes
+        self.unom = nd["unom"].to_numpy(dtype=float)
+        self.vzd = nd["vzd"].to_numpy(dtype=float)
+        self.Sg = (nd["pg"] + 1j * nd["qg"]).to_numpy()
+        self.Sn = (nd["pn"] + 1j * nd["qn"]).to_numpy()
+        self.cP, self.cQ = loads.coefficients(nd["nsx"].to_numpy())
 
     @property
     def n(self) -> int:
@@ -54,6 +69,36 @@ class Network:
     def index(self, ny: int) -> int:
         """Индекс узла в матрице Y по его номеру ny."""
         return int(self.nodes.index.get_loc(ny))
+
+    # --- нагрузка со статическими характеристиками ---------------------------
+
+    def load(self, Vm: np.ndarray) -> np.ndarray:
+        """Мощность нагрузки узлов при напряжениях Vm (кВ) с учётом СХН, МВА."""
+        u = Vm / self.unom
+        return (self.Sn.real * loads.factor(self.cP, u)
+                + 1j * self.Sn.imag * loads.factor(self.cQ, u))
+
+    def S_spec(self, Vm: np.ndarray) -> np.ndarray:
+        """Задающие мощности узлов (генерация − нагрузка) при напряжениях Vm."""
+        return self.Sg - self.load(Vm)
+
+    def dS_spec_dVm(self, Vm: np.ndarray) -> np.ndarray:
+        """Производная задающей мощности по модулю напряжения узла (СХН)."""
+        u = Vm / self.unom
+        return -(self.Sn.real * loads.factor_derivative(self.cP, u)
+                 + 1j * self.Sn.imag * loads.factor_derivative(self.cQ, u)) / self.unom
+
+    @property
+    def has_voltage_dependent_loads(self) -> bool:
+        return bool(np.any(self.dS_spec_dVm(self.unom) != 0))
+
+    # --- изменение схемы ------------------------------------------------------
+
+    def source_tables(self) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """Исходные таблицы узлов и ветвей (копии) — для изменения и пересборки."""
+        nodes = self.nodes.reset_index(drop=True).copy()
+        branches = self.branches.drop(columns=["i", "j"]).copy()
+        return nodes, branches
 
 
 def _branch_admittances(row) -> tuple[complex, complex, complex]:
@@ -68,6 +113,10 @@ def _branch_admittances(row) -> tuple[complex, complex, complex]:
     return y, ysh, complex(kt)
 
 
+def is_transformer(row) -> bool:
+    return pd.notna(row.ktr) and row.ktr != 0
+
+
 def admittance_matrix(n: int, branches: pd.DataFrame,
                       node_shunts: np.ndarray | None = None) -> np.ndarray:
     """Матрица узловых проводимостей Y (n×n, комплексная).
@@ -78,8 +127,8 @@ def admittance_matrix(n: int, branches: pd.DataFrame,
     к началу ветви ip, проводимость g + jb подключена в начале,
     идеальный трансформатор с kt = U_iq / U_ip — в конце ветви.
 
-    Знак b: b > 0 — ёмкостная проводимость (линии),
-            b < 0 — индуктивная (намагничивание трансформатора).
+    Знак b: b > 0 — ёмкостная проводимость (линии, БСК),
+            b < 0 — индуктивная (намагничивание трансформатора, реактор).
     """
     Y = np.zeros((n, n), dtype=complex)
     for row in branches.itertuples():
@@ -103,41 +152,51 @@ def admittance_matrix(n: int, branches: pd.DataFrame,
 def build_network(nodes: pd.DataFrame, branches: pd.DataFrame) -> Network:
     """Формирует схему сети из таблиц узлов и ветвей.
 
-    Столбцы таблицы узлов (имена как в RastrWin3):
-        ny    — номер узла;
+    Столбцы таблицы узлов (имена как в RastrWin3; обязательны ny, tip, unom):
+        ny    — номер узла;            name — название (для таблиц и графиков);
         tip   — тип узла: "slack" (базисно-балансирующий), "pq" или "pv";
         unom  — номинальное напряжение, кВ;
-        pn, qn — нагрузка, МВт / Мвар;
+        pn, qn — нагрузка при Uном, МВт / Мвар;
+        nsx   — номер СХН (0 — постоянная мощность, 1, 2 — типовые, см. loads.py);
         pg, qg — генерация, МВт / Мвар (qg для pv-узлов не задаётся);
         vzd   — заданный модуль напряжения (slack, pv), кВ; по умолчанию unom;
+        qmin, qmax — пределы реактивной мощности генератора, Мвар (pv-узлы);
         delta — угол напряжения базисного узла, град (по умолчанию 0);
-        gsh, bsh — шунт в узле, мкСм (необязательно).
+        gsh, bsh — шунт в узле, мкСм (bsh > 0 — БСК, bsh < 0 — реактор).
 
-    Столбцы таблицы ветвей:
-        ip, iq — номера узлов начала и конца;
+    Столбцы таблицы ветвей (обязательны ip, iq, r, x):
+        ip, iq — номера узлов начала и конца;  name — название;
         r, x   — сопротивление, Ом;
-        g, b   — проводимость, мкСм (необязательно);
+        g, b   — проводимость, мкСм;
         ktr    — коэффициент трансформации U_iq / U_ip (0 или пусто — линия).
     """
     nodes = nodes.copy()
     for col, val in _NODE_DEFAULTS.items():
         if col not in nodes:
             nodes[col] = val
-        nodes[col] = nodes[col].fillna(val) if col != "vzd" else nodes[col]
-    nodes["tip"] = nodes["tip"].str.lower()
+        elif col != "vzd":
+            nodes[col] = nodes[col].fillna(val)
+    nodes["name"] = nodes["name"].astype(str)
+    nodes["tip"] = nodes["tip"].str.lower().str.strip()
     bad = set(nodes["tip"]) - {SLACK, PQ, PV}
     if bad:
         raise ValueError(f"Неизвестные типы узлов: {bad}")
+    float_cols = ["unom", "pn", "qn", "pg", "qg", "vzd", "delta", "gsh", "bsh", "qmin", "qmax"]
+    nodes[float_cols] = nodes[float_cols].astype(float)
     nodes["vzd"] = nodes["vzd"].fillna(nodes["unom"])
+    nodes["nsx"] = nodes["nsx"].astype(int)
     nodes = nodes.set_index("ny", drop=False)
+    nodes.index.name = None
     if nodes.index.has_duplicates:
         raise ValueError("Номера узлов ny повторяются")
 
-    branches = branches.copy()
+    branches = branches.reset_index(drop=True).copy()
     for col, val in _BRANCH_DEFAULTS.items():
         if col not in branches:
             branches[col] = val
         branches[col] = branches[col].fillna(val)
+    branches[["r", "x", "g", "b", "ktr"]] = branches[["r", "x", "g", "b", "ktr"]].astype(float)
+    branches["name"] = branches["name"].astype(str)
     try:
         branches["i"] = [nodes.index.get_loc(v) for v in branches["ip"]]
         branches["j"] = [nodes.index.get_loc(v) for v in branches["iq"]]

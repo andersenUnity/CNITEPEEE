@@ -1,83 +1,119 @@
-"""Лабораторная работа 1. Расчёт установившегося режима методом узловых напряжений.
+"""Задание 1. Схема замещения ЭЭС и уравнения её УР.
+Итерационные методы решения систем нелинейных узловых уравнений (СНАУ).
 
-Пример: кольцевая сеть 110 кВ (узлы 1–2–3) и подстанция 110/10 кВ (узел 4).
-Замените данные на свой вариант (или загрузите их из Excel, см. ниже)
-и сравните результаты с расчётом в RastrWin3.
+Схема берётся из общей папки data/scheme (её же использует задание 2).
 
 Запуск:  uv run python lab01/main.py
+
+Результаты — в lab01/results/:
+    results.xlsx      — все таблицы (Y, режим, ветви, баланс, таблица 1);
+    uur.txt           — система уравнений УР в численном виде (п. 4);
+    convergence.png   — сходимость методов.
+Результаты RastrWin3 (п. 8) внесите в lab01/rastrwin.csv — шаблон
+создаётся при первом запуске.
 """
 
 from pathlib import Path
 
 import matplotlib
 
-matplotlib.use("Agg")  # сохранять графики в файл без открытия окна
-import matplotlib.pyplot as plt
+matplotlib.use("Agg")  # графики — в файл, без окна
+import numpy as np
 import pandas as pd
 
 import powerflow as pf
+from powerflow import report
+from powerflow.plotting import plot_convergence
 
 HERE = Path(__file__).parent
+OUT = HERE / "results"
+RASTR = HERE / "rastrwin.csv"
 
-# --- Исходные данные ---------------------------------------------------------
-# Узлы: tip = slack (балансирующий) / pq (нагрузочный) / pv (генераторный)
-nodes = pd.DataFrame([
-    # ny  tip      unom   pn    qn    vzd
-    (1, "slack", 110, 0.0, 0.0, 115.0),
-    (2, "pq",    110, 25.0, 12.0, None),
-    (3, "pq",    110, 30.0, 15.0, None),
-    (4, "pq",     10, 10.0,  5.0, None),
-], columns=["ny", "tip", "unom", "pn", "qn", "vzd"])
+# Методы для таблицы 1 (не менее трёх, один из них — метод Ньютона).
+# Доступно: gauss, gauss_seidel, inverse_matrix, newton, gradient, levenberg_marquardt
+TABLE_METHODS = {
+    "Метод Ньютона": "newton",
+    "Метод Зейделя": "gauss_seidel",
+    "Метод Левенберга–Марквардта": "levenberg_marquardt",
+}
+TOL = 1e-4  # точность: кВ (Гаусс, Зейдель, обр. матрица) или МВА (остальные)
 
-# Линии АС-120/19: r0 = 0.249 Ом/км, x0 = 0.427 Ом/км, b0 = 2.66 мкСм/км.
-# Трансформатор ТДН-16000/110: R = 4.38 Ом, X = 86.7 Ом (приведены к 115 кВ),
-# g = ΔPх/U² ≈ 1.36 мкСм, b = −ΔQх/U² ≈ −8.47 мкСм, kт = 11/115.
-r0, x0, b0 = 0.249, 0.427, 2.66
-branches = pd.DataFrame([
-    # ip iq  r         x         g     b         ktr
-    (1, 2, r0 * 40, x0 * 40, 0.0, b0 * 40, 0),
-    (2, 3, r0 * 30, x0 * 30, 0.0, b0 * 30, 0),
-    (1, 3, r0 * 50, x0 * 50, 0.0, b0 * 50, 0),
-    (3, 4, 4.38,    86.7,    1.36, -8.47,  11 / 115),
-], columns=["ip", "iq", "r", "x", "g", "b", "ktr"])
-
-# Альтернатива — загрузка из Excel (листы "nodes" и "branches"):
-# nodes = pd.read_excel(HERE / "data.xlsx", sheet_name="nodes")
-# branches = pd.read_excel(HERE / "data.xlsx", sheet_name="branches")
-
-# --- Расчёт ------------------------------------------------------------------
-net = pf.build_network(nodes, branches)
-
-pd.set_option("display.precision", 4)
-pd.set_option("display.width", 160)
+pd.set_option("display.precision", 3)
+pd.set_option("display.width", 200)
 pd.set_option("display.max_columns", None)
-print("Матрица узловых проводимостей Y, См:")
-print(pd.DataFrame(net.Y, index=net.nodes.index, columns=net.nodes.index).round(5))
-print()
+OUT.mkdir(exist_ok=True)
 
-results = [method(net) for method in pf.METHODS.values()]
-for res in results:
+
+def section(title: str) -> None:
+    print(f"\n{'=' * 80}\n{title}\n{'=' * 80}")
+
+
+# --- пп. 1–2. Схема замещения и её параметры -------------------------------
+net = pf.load_scheme()
+nodes, branches = net.source_tables()
+section("Пп. 1–2. Параметры схемы замещения")
+print(nodes[["ny", "name", "tip", "unom", "pn", "qn", "nsx", "pg", "vzd", "qmin", "qmax", "bsh"]]
+      .to_string(index=False))
+print()
+print(branches.to_string(index=False))
+
+# --- п. 4. Система уравнений УР (метод узловых напряжений) ------------------
+section("П. 4. Матрица узловых проводимостей Y, См")
+Y = pd.DataFrame(net.Y, index=net.nodes["ny"], columns=net.nodes["ny"])
+print(Y.round(5))
+uur = report.uur_equations(net)
+(OUT / "uur.txt").write_text(uur, encoding="utf-8")
+print(f"\nСистема УУР (в численном виде) — {OUT / 'uur.txt'}")
+
+# --- п. 5. Решение УУР разными методами ------------------------------------
+section("П. 5. Решение УУР итерационными методами")
+all_results = {name: pf.solve(net, name, tol=TOL) for name in pf.METHODS}
+for res in all_results.values():
     print(res)
-print()
+plot_convergence(list(all_results.values()), OUT / "convergence.png")
 
-best = pf.newton(net)
-print("Напряжения и мощности узлов:")
-print(best.node_table())
-print("\nПотоки мощности по ветвям:")
-print(best.branch_table())
-print(f"\nСуммарные потери: {best.S.sum().real:.3f} МВт, {best.S.sum().imag:.3f} Мвар")
+ref = all_results["newton"]
+for name, res in all_results.items():
+    if res.converged:
+        print(f"  {res.method:32s} max|U − U_Ньютон| = {np.abs(res.U - ref.U).max():.2e} кВ")
 
-# --- График сходимости -------------------------------------------------------
-fig, ax = plt.subplots(figsize=(7, 4))
-for res in results:
-    ax.semilogy(range(1, len(res.history) + 1), res.history, marker="o", ms=3,
-                label=f"{res.method} ({res.iterations} ит.)")
-ax.set_xscale("log")  # градиентный метод делает тысячи итераций
-ax.set_xlabel("Номер итерации")
-ax.set_ylabel("Невязка (кВ или МВА)")
-ax.set_title("Сходимость итерационных методов")
-ax.grid(True, which="both", alpha=0.3)
-ax.legend()
-fig.tight_layout()
-fig.savefig(HERE / "convergence.png", dpi=150)
-print(f"\nГрафик сходимости: {HERE / 'convergence.png'}")
+# --- п. 6. Токи и перетоки, мощность балансирующего узла --------------------
+section("П. 6. Режим (метод Ньютона): узлы")
+print(ref.node_table())
+section("П. 6. Перетоки мощности и токи в ветвях")
+print(ref.branch_table())
+Sb = ref.S_gen[net.slack].sum()
+print(f"\nМощность базисно-балансирующего узла: {Sb.real:.2f} МВт, {Sb.imag:.2f} Мвар")
+
+# --- п. 7. Баланс мощностей -------------------------------------------------
+section("П. 7. Проверка по балансу мощностей")
+balance = report.power_balance(ref)
+print(balance)
+
+# --- пп. 8–9. Сравнение с RastrWin3, таблица 1 ------------------------------
+section("Пп. 8–9. Таблица 1 — сравнение методов и RastrWin3")
+rastr = None
+if RASTR.exists():
+    rastr = report.read_rastr(RASTR)
+    if rastr.isna().all().all():
+        rastr = None
+if rastr is None:
+    if not RASTR.exists():
+        report.rastr_template(net, RASTR)
+    print(f"Результаты RastrWin3 не заполнены — внесите их в {RASTR}")
+chosen = {label: all_results[m] for label, m in TABLE_METHODS.items()}
+table1 = report.comparison_table(chosen, rastr)
+print(table1)
+sheets = {
+    "Узлы": ref.node_table(), "Ветви": ref.branch_table(), "Баланс": balance,
+    "Таблица 1": table1, "Матрица Y (G)": Y.apply(np.real), "Матрица Y (B)": Y.apply(np.imag),
+    "Итерации": pd.DataFrame({r.method: pd.Series(r.history) for r in all_results.values()}),
+}
+if rastr is not None:
+    dev = report.deviation_table(ref, rastr)
+    print("\nОтклонение метода Ньютона от RastrWin3, %:")
+    print(dev)
+    sheets["Отклонения от Rastr"] = dev
+
+path = pf.save_excel(OUT / "results.xlsx", sheets)
+print(f"\nВсе таблицы: {path}\nГрафик сходимости: {OUT / 'convergence.png'}")
