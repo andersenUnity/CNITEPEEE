@@ -8,13 +8,9 @@ dependencies = [
     "numpy>=2.0",       # матрицы, комплексные числа, линейная алгебра
     "pandas>=2.2",      # таблицы исходных данных и результатов
     "openpyxl>=3.1",    # запись таблиц результатов в Excel
-    "matplotlib>=3.9",  # график области устойчивости
 ]
 
 [dependency-groups]
-dev = [
-    "pytest>=8.0",
-]
 notebook = [
     "jupyterlab>=4.2",
 ]
@@ -25,6 +21,3 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/powerflow", "input"]
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]

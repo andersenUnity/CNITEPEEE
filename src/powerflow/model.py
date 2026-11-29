@@ -20,8 +20,6 @@ result — словарь: model, U, converged, iterations, history, method, q_l
 
 from __future__ import annotations
 
-import copy
-
 import numpy as np
 
 from . import core
@@ -247,20 +245,3 @@ def branch_flows(result: dict) -> list[dict]:
         flows.append({**branch, "Ii": Ii, "Ij": Ij,
                       "Sij": Ui * np.conj(Ii), "Sji": Uj * np.conj(Ij)})
     return flows
-
-
-def with_changes(data: dict, gen_P: dict | None = None, load_P: dict | None = None,
-                 keep_tg: bool = True) -> dict:
-    """Копия данных с изменёнными мощностями (для утяжеления):
-    gen_P — {узел: новая Pг}, load_P — {узел: новая Pн} (Qн — пропорционально)."""
-    changed = copy.deepcopy(data)
-    for node, P in (gen_P or {}).items():
-        if node not in changed["GENERATORS"]:
-            raise ValueError(f"Узел {node} не генераторный (нет в GENERATORS)")
-        old = changed["GENERATORS"][node]
-        changed["GENERATORS"][node] = (P, *old[1:])
-    for node, P in (load_P or {}).items():
-        P0, Q0, characteristic = changed["LOADS"].get(node, (0.0, 0.0, 0))
-        Q = Q0 * P / P0 if keep_tg and P0 else Q0
-        changed["LOADS"][node] = (P, Q, characteristic)
-    return changed
