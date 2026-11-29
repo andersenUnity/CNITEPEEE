@@ -104,7 +104,7 @@ Line(2, 3, R=6.36, X=10.325, B=109.88).add_to_Y(Y, index)   # Yii += y + jB/2, Y
 ```python
 import powerflow as pf
 
-scheme = pf.load_input()               # объект Scheme со всеми элементами
+from input.scheme import scheme       # объект Scheme со всеми элементами
 model = pf.build_model(scheme)         # model["Y"], model["S"], model["U0"], model["pv"], model["pq"]
 result = pf.solve(scheme, "newton")    # расчёт с учётом пределов Q генераторов
 print(pf.report.node_table(result))    # U, δ, генерация, нагрузка, БСК

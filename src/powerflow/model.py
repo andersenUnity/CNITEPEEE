@@ -1,6 +1,6 @@
 """Математическая модель сети из схемы, заданной объектами (input/scheme.py).
 
-    scheme = load_input("input/scheme.py")    # объект Scheme с элементами
+    from input.scheme import scheme           # объект Scheme с элементами
     model = build_model(scheme, verbose=True) # каждый элемент добавляет себя в Y и S
     result = solve(scheme, "newton")          # расчёт с учётом пределов Q генераторов
 
@@ -18,17 +18,12 @@ result — словарь: model, U, converged, iterations, history, method, q_l
 
 from __future__ import annotations
 
-import runpy
-from pathlib import Path
-
 import numpy as np
 
 from . import core
 from .elements import MICRO, Load, Scheme
 
 SQRT3 = np.sqrt(3)
-ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_INPUT = ROOT / "input" / "scheme.py"
 
 METHOD_NAMES = {"newton": "Метод Ньютона", "gradient": "Градиентный метод",
                 "levenberg_marquardt": "Метод Левенберга–Марквардта"}
@@ -40,25 +35,10 @@ __all__ = [
     "branch_flows",
     "build_model",
     "generator_Q",
-    "load_input",
     "run_method",
     "solve",
     "with_changes",
 ]
-
-
-# ---------------------------------------------------------------------------
-# Исходные данные
-# ---------------------------------------------------------------------------
-
-
-def load_input(path: str | Path = DEFAULT_INPUT) -> Scheme:
-    """Выполнить файл исходных данных и вернуть из него объект схемы `scheme`."""
-    namespace = runpy.run_path(str(path))
-    scheme = namespace.get("scheme")
-    if not isinstance(scheme, Scheme):
-        raise TypeError(f"{Path(path).name}: нет переменной scheme = Scheme(...)")
-    return scheme
 
 
 def _check(scheme: Scheme, index: dict[int, int]) -> None:

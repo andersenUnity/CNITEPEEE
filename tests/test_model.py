@@ -6,13 +6,14 @@ import numpy as np
 import pytest
 
 import powerflow as pf
+from input.scheme import scheme as input_scheme
 from powerflow import core, report
 from powerflow.elements import Generator, Line, Load, Node, Scheme, Transformer
 
 
 @pytest.fixture(scope="module")
 def scheme():
-    return pf.load_input()
+    return input_scheme
 
 
 @pytest.fixture(scope="module")

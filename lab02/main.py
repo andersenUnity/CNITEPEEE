@@ -19,12 +19,12 @@ matplotlib.use("Agg")
 import pandas as pd
 
 import powerflow as pf
+from input.scheme import scheme
 from powerflow import weighting
 from powerflow.plotting import plot_region
 
 HERE = Path(__file__).parent
 RESULTS_DIR = HERE / "results"
-INPUT_FILE = HERE.parent / "input" / "scheme.py"
 RESULTS_DIR.mkdir(exist_ok=True)
 pd.set_option("display.precision", 2)
 pd.set_option("display.width", 200)
@@ -63,7 +63,6 @@ RASTR_LIMITS = {
     # "ВИР-1": (P_КС1, P_КС2),
 }
 
-scheme = pf.load_input(INPUT_FILE)
 model = pf.build_model(scheme)
 
 print("Контролируемые сечения:")

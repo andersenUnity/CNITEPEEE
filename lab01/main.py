@@ -18,11 +18,11 @@ import numpy as np
 import pandas as pd
 
 import powerflow as pf
+from input.scheme import scheme
 from powerflow import report
 
 HERE = Path(__file__).parent
 RESULTS_DIR = HERE / "results"
-INPUT_FILE = HERE.parent / "input" / "scheme.py"
 TOL = 0.001        # точность ε: max|f_i| < ε, МВА (f — вектор невязок)
 
 pd.set_option("display.float_format", lambda value: f"{value:.4f}")
@@ -37,8 +37,7 @@ def header(title: str) -> None:
 
 
 # --- 1. Исходные данные ------------------------------------------------------
-scheme = pf.load_input(INPUT_FILE)
-header(f"1. Исходные данные — элементы схемы ({INPUT_FILE.relative_to(HERE.parent)})")
+header("1. Исходные данные — элементы схемы (input/scheme.py)")
 print(f"Базисно-балансирующий узел {scheme.base}: U = {scheme.U_base} кВ, δ = {scheme.delta_base}°")
 for group in (scheme.nodes, scheme.generators, scheme.loads, scheme.shunts,
               scheme.lines, scheme.transformers):

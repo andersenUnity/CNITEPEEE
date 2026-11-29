@@ -4,12 +4,13 @@ import numpy as np
 import pytest
 
 import powerflow as pf
+from input.scheme import scheme as input_scheme
 from powerflow import weighting
 
 
 @pytest.fixture(scope="module")
 def scheme():
-    return pf.load_input()
+    return input_scheme
 
 
 def test_sections(scheme):
