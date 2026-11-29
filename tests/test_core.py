@@ -1,32 +1,12 @@
-"""Расчётное ядро core.py: только массивы numpy, без схемы и классов."""
-
-import runpy
-from pathlib import Path
+"""Расчётное ядро core.py: только массивы numpy."""
 
 import numpy as np
-import pytest
 
-import powerflow as pf
 from powerflow import core
-from powerflow.io import EXAMPLE_SCHEME
 
 
-@pytest.mark.parametrize("name", list(core.METHODS))
-def test_core_matches_network_solver(name):
-    """Ядро на голых массивах даёт то же, что расчёт по схеме (с СХН и PV-узлами)."""
-    net = pf.load_scheme(EXAMPLE_SCHEME, generation="regulated")
-    options = {"U_nom": net.U_nom} if name == "gradient" else {}
-    U, converged, iterations, history = core.METHODS[name](
-        net.Y, net.S_specified, net.U0, net.pv_idx, net.pq_idx,
-        dS_dU=net.dS_specified_dU, **options)
-    result = pf.METHODS[name](net)
-    assert converged and result.converged
-    assert iterations == result.iterations
-    assert np.array_equal(U, result.U)
-
-
-def test_core_with_plain_arrays():
-    """Матрицы, записанные вручную; S — обычный массив (без СХН); индексы — списки."""
+def _three_node_network():
+    """Базисный узел 0 (115 кВ), генератор 1 (PV, 40 МВт, 112 кВ), нагрузка 2 (50 + j25)."""
     z = {(0, 1): 12 + 24j, (0, 2): 10 + 20j, (1, 2): 8 + 16j}
     Y = np.zeros((3, 3), complex)
     for (i, j), impedance in z.items():
@@ -37,6 +17,12 @@ def test_core_with_plain_arrays():
         Y[j, i] -= y
     S = np.array([0, 40, -(50 + 25j)])
     U0 = np.array([115, 112, 110], dtype=complex)
+    return Y, S, U0
+
+
+def test_methods_on_plain_arrays():
+    """Матрицы вручную; S — массив; индексы — списки. Все методы — одно решение."""
+    Y, S, U0 = _three_node_network()
     U, converged, _, history = core.newton(Y, S, U0, pv=[1], pq=[2], tol=1e-9)
     assert converged and history[-1] < 1e-9
     assert np.isclose(abs(U[1]), 112) and abs(U[0]) == 115      # заданные напряжения
@@ -47,18 +33,48 @@ def test_core_with_plain_arrays():
         assert ok and np.allclose(U_other, U, atol=1e-4), name
 
 
-def test_manual_matrices_example_runs(capsys):
-    root = Path(__file__).resolve().parents[1]
-    runpy.run_path(str(root / "examples" / "manual_matrices.py"))
-    assert capsys.readouterr().out.count("сошёлся: True") == 3
+def test_default_tolerance():
+    """ε = 0,001: итерации заканчиваются, когда max|f| < 0,001 МВА."""
+    assert core.EPS == 0.001
+    Y, S, U0 = _three_node_network()
+    for name, method in core.METHODS.items():
+        _, _, iterations, history = method(Y, S, U0, [1], [2])
+        assert history[-1] < 0.001, name
+        assert iterations == 0 or history[-2] >= 0.001, name
 
 
-def test_lab01_manual_variant(capsys):
-    """Вариант 2 задания 1: матрицы вручную — все три метода сходятся,
-    результат совпадает с RastrWin3 и с расчётом по CSV."""
-    root = Path(__file__).resolve().parents[1]
-    namespace = runpy.run_path(str(root / "lab01" / "manual" / "main.py"))
-    output = capsys.readouterr().out
-    assert output.count("сошёлся за") == 3 and "НЕ сошёлся" not in output
-    assert namespace["max_dU"] < 0.001
-    assert abs(namespace["imbalance"]) < 1e-6
+def test_jacobian_matches_finite_differences():
+    Y, S, U0 = _three_node_network()
+    U = core.newton(Y, S, U0, [1], [2], tol=1e-9)[0] * 1.01
+    pv, pq = [1], [2]
+    J = core.jacobian(Y, U, pv, pq)
+    delta, U_abs = np.angle(U), np.abs(U)
+
+    def residuals(x):
+        d, m = delta.copy(), U_abs.copy()
+        d[[1, 2]] = x[:2]
+        m[2] = x[2]
+        return core.mismatch(Y, core.voltages(d, m), S, pv, pq)
+
+    x0 = np.array([delta[1], delta[2], U_abs[2]])
+    J_numeric = np.column_stack([(residuals(x0 + 1e-6 * np.eye(3)[k]) - residuals(x0)) / 1e-6
+                                 for k in range(3)])
+    assert np.allclose(J, J_numeric, rtol=1e-4, atol=1e-3)
+
+
+def test_gradient_slower_than_newton():
+    Y, S, U0 = _three_node_network()
+    assert core.gradient(Y, S, U0, [1], [2])[2] > 10 * core.newton(Y, S, U0, [1], [2])[2]
+
+
+def test_infeasible_mode():
+    """Режим не существует: Ньютон расходится, градиентный и Л–М
+    приходят к одному минимуму Φ > 0."""
+    Y, S, U0 = _three_node_network()
+    heavy = S * np.array([1, 1, 12])
+    _, newton_ok, _, _ = core.newton(Y, heavy, U0, [1], [2])
+    U_gradient, gradient_ok, _, gradient_history = core.gradient(Y, heavy, U0, [1], [2])
+    U_lm, lm_ok, _, lm_history = core.levenberg_marquardt(Y, heavy, U0, [1], [2])
+    assert not (newton_ok or gradient_ok or lm_ok)
+    assert gradient_history[-1] > 1 and lm_history[-1] > 1
+    assert np.allclose(U_gradient, U_lm, atol=0.5)

@@ -7,10 +7,10 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import pandas as pd
 
-from .weighting import WeightingResult, region_boundary
+from .weighting import region_boundary
 
 
-def plot_region(results: list[WeightingResult], x: str, y: str,
+def plot_region(results: list[dict], x: str, y: str,
                 rastr_limits: pd.DataFrame | None = None, path: str | Path | None = None):
     """Траектории утяжеления и граница области устойчивости в координатах (x, y).
 
@@ -18,13 +18,13 @@ def plot_region(results: list[WeightingResult], x: str, y: str,
     """
     figure, axes = plt.subplots(figsize=(7, 6))
     for result in results:
-        points = result.points
+        points = result["points"]
         trajectory_line, = axes.plot(points[x], points[y], "-", lw=1, alpha=0.7)
         limit_x, limit_y = points[x].iloc[-1], points[y].iloc[-1]
         axes.plot(limit_x, limit_y, "o", color=trajectory_line.get_color())
-        axes.annotate(result.trajectory.name, (limit_x, limit_y),
+        axes.annotate(result["trajectory"]["name"], (limit_x, limit_y),
                       textcoords="offset points", xytext=(5, 5), fontsize=8)
-    base = results[0].points.iloc[0]
+    base = results[0]["points"].iloc[0]
     axes.plot(base[x], base[y], "ks", label="Исходный режим")
     boundary = region_boundary(results, x, y)
     axes.plot(boundary[x], boundary[y], "b-", lw=2, label="Граница (Python)")

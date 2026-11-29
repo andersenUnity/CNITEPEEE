@@ -1,26 +1,18 @@
 """Общая часть лабораторных: расчёт установившихся и предельных режимов ЭЭС.
 
-Модули:
-    core      — расчётное ядро: методы на массивах numpy (без классов);
-    network   — схема сети, матрица узловых проводимостей Y;
-    loads     — статические характеристики нагрузки (СХН);
-    solvers   — методы Ньютона, градиентный, Левенберга–Марквардта; пределы Q;
-    report    — баланс мощностей, таблица 1 (сравнение методов и RastrWin3);
+Исходные данные — input/scheme.py (обычные переменные Python).
+
+Модули (только функции, без классов):
+    core      — методы Ньютона, градиентный, Левенберга–Марквардта на массивах numpy;
+    model     — чтение данных, формирование Y, S(U), U0, расчёт с пределами Q, перетоки;
+    report    — таблицы: узлы, ветви, баланс, таблица 1, сравнение с RastrWin3, УУР;
     weighting — контролируемые сечения, ВИР, утяжеление режима;
-    plotting  — график области устойчивости;
-    io        — загрузка схемы из трёх CSV RastrWin3 (узлы, ветви, нагрузки).
+    plotting  — график области устойчивости.
 """
 
-from . import core, io, loads, report
-from .io import load_scheme, read_tables, save_excel
-from .network import PQ, PV, SLACK, Network, admittance_matrix, build_network
-from .solvers import EPS, METHODS, PowerFlowResult, gradient, levenberg_marquardt, newton, solve
-from .weighting import Section, Trajectory, WeightingResult, region_boundary, weigh
+from . import core, model, report, weighting
+from .core import EPS
+from .model import branch_flows, build_model, load_input, run_method, solve
 
-__all__ = [
-    "core", "io", "loads", "report",
-    "load_scheme", "read_tables", "save_excel",
-    "PQ", "PV", "SLACK", "Network", "admittance_matrix", "build_network",
-    "EPS", "METHODS", "PowerFlowResult", "solve", "newton", "gradient", "levenberg_marquardt",
-    "Section", "Trajectory", "WeightingResult", "region_boundary", "weigh",
-]
+__all__ = ["core", "model", "report", "weighting", "EPS",
+           "load_input", "build_model", "run_method", "solve", "branch_flows"]
