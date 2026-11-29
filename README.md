@@ -12,6 +12,7 @@
 ```
 data/scheme/          ОБЩАЯ схема — три CSV из RastrWin3 (узлы, ветви, нагрузки)
 data/example/         схема-пример (на ней работают тесты)
+rastr/export_csv.rbs  макрос RastrWin3: расчёт режима и выгрузка трёх CSV
 src/powerflow/        ОБЩАЯ часть — библиотека расчётов
     network.py          схема, матрица узловых проводимостей Y
     loads.py            статические характеристики нагрузки (СХН)
@@ -57,7 +58,8 @@ pip install -e .
 
 ## Порядок работы
 
-1. **Схема.** Рассчитать режим в RastrWin3 и выгрузить три таблицы в
+1. **Схема.** Рассчитать режим в RastrWin3 и выгрузить три таблицы
+   (макросом `rastr/export_csv.rbs`) в
    `data/scheme/`: `nodes.csv` (узлы), `branches.csv` (ветви), `loads.csv`
    (нагрузки) — как это сделать, в [data/README.md](data/README.md).
    Тест `test_scheme_meets_assignment` проверяет требования методички:

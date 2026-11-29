@@ -1,0 +1,139 @@
+' ============================================================================
+' Экспорт схемы из RastrWin3 в три CSV для проекта powerflow
+'   nodes.csv    — узлы (таблица node)
+'   branches.csv — ветви (таблица vetv)
+'   loads.csv    — нагрузки (узлы с Pн > 0)
+'
+' Как запустить:
+'   1. Загрузить режим в RastrWin3.
+'   2. Указать ниже папку FOLDER (data\scheme в проекте).
+'   3. Открыть этот файл как макрос и выполнить его.
+'      Макрос сам рассчитает режим (RUN_RGM = True) и запишет файлы.
+'
+' Особенности:
+'   * Первая строка каждого файла — коды полей RastrWin3 (ny, uhom, pn ...),
+'     поэтому порядок столбцов не важен.
+'   * Числа пишутся с полной точностью (а не как округлены в таблице)
+'     и с десятичной точкой; разделитель — «;»; кодировка Windows-1251.
+'   * Знаки B, Bш и перетоков записываются как в RastrWin3 —
+'     программа сама переводит их при чтении.
+'   * Если какого-то поля в вашей версии RastrWin3 нет, оно пропускается,
+'     а в протокол выводится сообщение.
+' ============================================================================
+
+' Папка, куда писать файлы (со «\» в конце)
+Const FOLDER = "C:\CNITEPEEE\data\scheme\"
+
+' Рассчитать режим перед экспортом (нужны фактические P_г, Q_г и результаты)
+Const RUN_RGM = True
+
+' Поля таблиц (коды RastrWin3)
+Const NODE_FIELDS = "sta,tip,ny,name,uhom,pg,qg,vzd,qmin,qmax,gsh,bsh,vras,delta"
+Const BRANCH_FIELDS = "sta,tip,ip,iq,np,name,r,x,g,b,ktr,pl_ip,ql_ip,pl_iq,ql_iq,ib,ie"
+Const LOAD_FIELDS = "ny,name,pn,qn,nsx"
+
+' Поля, которые пишутся текстом так, как показаны в таблице («Ген», «ЛЭП» ...)
+Const TEXT_FIELDS = ",tip,name,"
+
+Dim fso
+Set fso = CreateObject("Scripting.FileSystemObject")
+
+Main
+
+
+Sub Main()
+    If Not fso.FolderExists(FOLDER) Then
+        Rastr.Printp "ОШИБКА: папка не найдена: " & FOLDER & " — исправьте FOLDER в начале макроса"
+        Exit Sub
+    End If
+
+    If RUN_RGM Then
+        Dim code
+        code = Rastr.rgm("")
+        If code <> 0 Then
+            Rastr.Printp "ОШИБКА: режим не рассчитан (код " & code & ") — экспорт отменён"
+            Exit Sub
+        End If
+        Rastr.Printp "Режим рассчитан"
+    End If
+
+    ExportTable "node", NODE_FIELDS, "ny>0", "nodes.csv"
+    ExportTable "vetv", BRANCH_FIELDS, "ip>0", "branches.csv"
+    ExportTable "node", LOAD_FIELDS, "pn>0", "loads.csv"
+
+    Rastr.Printp "Готово: файлы записаны в " & FOLDER
+End Sub
+
+
+' Записать строки таблицы tableName, попавшие в выборку selection,
+' в файл fileName: первая строка — коды полей, далее значения через «;».
+Sub ExportTable(tableName, fieldList, selection, fileName)
+    Dim table, requested, present, field, k, row, values, file, rowCount
+
+    Set table = Rastr.Tables(tableName)
+
+    ' оставить только поля, которые есть в таблице
+    requested = Split(fieldList, ",")
+    present = ""
+    For k = 0 To UBound(requested)
+        field = requested(k)
+        If ColumnExists(table, field) Then
+            If present <> "" Then present = present & ","
+            present = present & field
+        Else
+            Rastr.Printp "  " & tableName & ": нет поля " & field & " — пропущено"
+        End If
+    Next
+    present = Split(present, ",")
+
+    Set file = fso.CreateTextFile(FOLDER & fileName, True, False)   ' False — кодировка ANSI (1251)
+    file.WriteLine Join(present, ";")
+
+    rowCount = 0
+    table.SetSel selection
+    row = table.FindNextSel(-1)
+    Do While row >= 0
+        values = ""
+        For k = 0 To UBound(present)
+            If k > 0 Then values = values & ";"
+            values = values & CellText(table, present(k), row)
+        Next
+        file.WriteLine values
+        rowCount = rowCount + 1
+        row = table.FindNextSel(row)
+    Loop
+    file.Close
+    table.SetSel ""
+
+    Rastr.Printp "  " & fileName & ": " & rowCount & " строк"
+End Sub
+
+
+' Значение ячейки в виде текста для CSV
+Function CellText(table, field, row)
+    Dim value
+    If field = "sta" Then
+        ' состояние: 1 — отключено, 0 — включено
+        If table.Cols("sta").Z(row) Then CellText = "1" Else CellText = "0"
+    ElseIf InStr(TEXT_FIELDS, "," & field & ",") > 0 Then
+        CellText = Replace(CStr(table.Cols(field).ZS(row)), ";", ",")
+    Else
+        value = table.Cols(field).Z(row)
+        If IsNull(value) Or IsEmpty(value) Then
+            CellText = ""
+        Else
+            CellText = Replace(CStr(value), ",", ".")   ' десятичная точка
+        End If
+    End If
+End Function
+
+
+' Есть ли в таблице поле с таким кодом
+Function ColumnExists(table, field)
+    Dim column
+    On Error Resume Next
+    Set column = table.Cols(field)
+    ColumnExists = (Err.Number = 0)
+    Err.Clear
+    On Error GoTo 0
+End Function

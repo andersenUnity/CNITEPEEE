@@ -271,3 +271,28 @@ def test_skip_rows_left_from_previous_export(tmp_path):
         net = pf.load_scheme(tmp_path)
     assert len(net.branches) == 1 and net.branches["name"].iloc[0] == ""
     assert net.branches["p_ip_rastr"].iloc[0] == 10      # знак перетока RastrWin3 перевёрнут
+
+
+def test_read_macro_export(tmp_path):
+    """Формат макроса rastr/export_csv.rbs: заголовки — коды полей, «;»,
+    десятичная точка, полная точность, cp1251, CRLF, тип узла и ветви текстом."""
+    _write(tmp_path / "nodes.csv",
+           "sta;tip;ny;name;uhom;pg;qg;vzd;qmin;qmax;gsh;bsh;vras;delta\r\n"
+           "0;База;8;;110;2.176;-15.111;115;-10000;10000;0;0;115;0\r\n"
+           "0;Ген;1;;10;30;10.2;10.5;-25;65;0;0;10.5;4.1\r\n"
+           "0;Нагр;2;;110;0;0;0;0;0;0;-150;112.3;-1.2\r\n"
+           "1;Нагр;9;;110;0;0;0;0;0;0;0;0;0\r\n", "cp1251")
+    _write(tmp_path / "branches.csv",
+           "sta;tip;ip;iq;np;name;r;x;g;b;ktr;pl_ip;ql_ip;pl_iq;ql_iq;ib;ie\r\n"
+           "0;ЛЭП;8;2;0; - ;5;20;0;-100;0;-41.2;-20.1;-40.8;-22.3;233.4;233.9\r\n"
+           "0;Тр-р;2;1;0; - ;1;40;0;10;0.0867768595;30.1;9.9;30;10.2;160.2;1750.3\r\n"
+           "1;ЛЭП;8;9;0; - ;5;20;0;-100;0;0;0;0;0;0;0\r\n", "cp1251")
+    _write(tmp_path / "loads.csv", "ny;name;pn;qn;nsx\r\n2;;40;19;1\r\n", "cp1251")
+    net = pf.load_scheme(tmp_path)
+    assert list(net.nodes["ny"]) == [8, 1, 2]                    # отключённый узел 9 исключён
+    assert len(net.branches) == 2                               # и ветвь к нему тоже
+    assert net.branches["ktr"].iloc[1] == pytest.approx(0.0867768595)   # полная точность
+    assert net.nodes["vzd"].iloc[2] == 110                      # vzd = 0 → Uном
+    assert net.branches["p_ip_rastr"].iloc[0] == pytest.approx(41.2)   # знак RastrWin3 перевёрнут
+    assert report.rastr_results(net).attrs["current"] == "start"      # есть ib — ток начала
+    assert pf.solve(net).converged
