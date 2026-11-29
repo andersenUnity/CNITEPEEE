@@ -61,6 +61,7 @@ class Line:
     R: float            # Ом
     X: float            # Ом
     B: float = 0.0      # мкСм, ёмкостная — с плюсом
+    on: bool = True     # False — ветвь отключена
     kind = "Линия"
     kt = None           # у линии коэффициента трансформации нет
 
@@ -105,6 +106,7 @@ class Transformer:
     G: float = 0.0      # мкСм
     B: float = 0.0      # мкСм, индуктивная (намагничивание) — с минусом
     kt: complex = 1.0
+    on: bool = True
     kind = "Тр-р"
 
     @property
@@ -143,6 +145,7 @@ class Shunt:
     node: int
     B: float
     G: float = 0.0
+    on: bool = True
 
     @property
     def y(self) -> complex:
@@ -166,6 +169,7 @@ class Generator:
     U_set: float        # кВ
     Q_min: float = -np.inf
     Q_max: float = np.inf
+    on: bool = True
 
     def add_to_S(self, S_gen: np.ndarray, U0: np.ndarray, index: dict[int, int],
                  fixed_q: float | None = None) -> str:
@@ -187,6 +191,7 @@ class Load:
     P: float            # МВт
     Q: float            # Мвар
     characteristic: LoadCharacteristic = field(default_factory=LoadCharacteristic)
+    on: bool = True
 
     def add_to_S(self, S_load: np.ndarray, coef_P: np.ndarray, coef_Q: np.ndarray,
                  index: dict[int, int]) -> str:
@@ -238,6 +243,36 @@ class Scheme:
 
     def copy(self) -> Scheme:
         return copy.deepcopy(self)
+
+    def active(self) -> tuple[Scheme, list[int]]:
+        """Рабочая часть схемы — как в RastrWin3 при отключении ветвей.
+
+        Берутся только включённые элементы (on=True). Узлы, которые после
+        отключения ветвей не связаны с базисным узлом, отключаются вместе со
+        всеми своими генераторами, нагрузками и шунтами.
+        Возвращает (рабочая схема, номера отключённых узлов).
+        """
+        neighbours = {node.number: set() for node in self.nodes}
+        for branch in self.branches:
+            if branch.on:
+                neighbours[branch.start].add(branch.end)
+                neighbours[branch.end].add(branch.start)
+        reached, frontier = {self.base}, [self.base]
+        while frontier:
+            for neighbour in neighbours[frontier.pop()]:
+                if neighbour not in reached:
+                    reached.add(neighbour)
+                    frontier.append(neighbour)
+
+        def keep(elements):
+            return [e for e in elements if e.on and getattr(e, "node", getattr(e, "start", None)) in reached]
+
+        part = Scheme(self.base, self.U_base, self.delta_base,
+                      nodes=[node for node in self.nodes if node.number in reached],
+                      lines=keep(self.lines), transformers=keep(self.transformers),
+                      shunts=keep(self.shunts), generators=keep(self.generators),
+                      loads=keep(self.loads), rastr=self.rastr)
+        return part, [node.number for node in self.nodes if node.number not in reached]
 
 
 _LISTS = {Node: "nodes", Line: "lines", Transformer: "transformers", Shunt: "shunts",

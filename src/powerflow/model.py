@@ -11,7 +11,9 @@ model — словарь массивов для ядра (core.py):
     U0           начальное приближение (плоский старт)
     pv, pq       индексы генераторных и нагрузочных узлов; base — базисного
     U_nom        номинальные напряжения;  load(U_abs) — нагрузка с СХН
-    branches     объекты ветвей (Line, Transformer); scheme — исходная схема
+    branches     включённые ветви (Line, Transformer)
+    scheme       рабочая часть схемы (без отключённых элементов и узлов);
+    full_scheme  схема целиком; off_nodes — отключённые узлы
 
 result — словарь: model, U, converged, iterations, history, method, q_limited.
 """
@@ -40,31 +42,18 @@ __all__ = [
 ]
 
 
-def _check(scheme: Scheme, index: dict[int, int]) -> None:
-    """Все элементы ссылаются на существующие узлы; все узлы связаны с базисным."""
-    for element in [*scheme.branches]:
-        for end in (element.start, element.end):
-            if end not in index:
-                raise ValueError(f"{element.name}: узла {end} нет в схеме")
-    for element in [*scheme.shunts, *scheme.generators, *scheme.loads]:
-        if element.node not in index:
-            raise ValueError(f"{element}: узла {element.node} нет в схеме")
-    if scheme.base not in index:
+def _check(scheme: Scheme) -> None:
+    """Все элементы ссылаются на существующие узлы схемы."""
+    numbers = {node.number for node in scheme.nodes}
+    if scheme.base not in numbers:
         raise ValueError(f"Базисного узла {scheme.base} нет в схеме")
-    neighbours = {node: set() for node in index}
     for branch in scheme.branches:
-        neighbours[branch.start].add(branch.end)
-        neighbours[branch.end].add(branch.start)
-    reached, frontier = {scheme.base}, [scheme.base]
-    while frontier:
-        for neighbour in neighbours[frontier.pop()]:
-            if neighbour not in reached:
-                reached.add(neighbour)
-                frontier.append(neighbour)
-    isolated = [node for node in index if node not in reached]
-    if isolated:
-        raise ValueError(f"Узлы {isolated} не связаны с базисным узлом {scheme.base} — "
-                         "проверьте ветви (отключённую ветвь уберите вместе с узлом)")
+        for end in (branch.start, branch.end):
+            if end not in numbers:
+                raise ValueError(f"{branch.name}: узла {end} нет в схеме")
+    for element in [*scheme.shunts, *scheme.generators, *scheme.loads]:
+        if element.node not in numbers:
+            raise ValueError(f"{element}: узла {element.node} нет в схеме")
 
 
 # ---------------------------------------------------------------------------
@@ -79,14 +68,23 @@ def build_model(scheme: Scheme, fixed_q: dict | None = None, verbose: bool = Fal
     verbose — печатать вклад каждого элемента (для задания 1).
     """
     fixed_q = fixed_q or {}
-    nodes = [node.number for node in scheme.nodes]
-    index = {node: i for i, node in enumerate(nodes)}
-    n = len(nodes)
-    _check(scheme, index)
+    _check(scheme)
 
     def say(*text):
         if verbose:
             print(*text)
+
+    # --- отключения: только включённые элементы и узлы, связанные с базисным ---
+    full = scheme
+    scheme, off_nodes = full.active()
+    off_branches = [b.name for b in full.branches if not b.on]
+    if off_branches or off_nodes:
+        say(f"Отключены ветви: {off_branches or 'нет'}")
+        say(f"Отключены узлы (нет связи с базисным): {off_nodes or 'нет'}"
+            + (" — вместе с их генераторами, нагрузками и шунтами\n" if off_nodes else "\n"))
+    nodes = [node.number for node in scheme.nodes]
+    index = {node: i for i, node in enumerate(nodes)}
+    n = len(nodes)
 
     # --- матрица узловых проводимостей Y: Y = 0, затем += вклад каждой ветви и шунта ---
     Y = np.zeros((n, n), dtype=complex)
@@ -140,7 +138,7 @@ def build_model(scheme: Scheme, fixed_q: dict | None = None, verbose: bool = Fal
     pv = [index[g.node] for g in scheme.generators if g.node not in fixed_q]
     pq = [i for i in range(n) if i != base and i not in pv]
 
-    return {"scheme": scheme, "nodes": nodes, "index": index, "branches": scheme.branches,
+    return {"scheme": scheme, "full_scheme": full, "off_nodes": off_nodes, "nodes": nodes, "index": index, "branches": scheme.branches,
             "Y": Y, "U_nom": U_nom, "S_gen": S_gen, "S_load_nom": S_load_nom,
             "load": load, "S": S, "dS_dU": dS_dU, "U0": U0,
             "base": base, "pv": pv, "pq": pq, "fixed_q": dict(fixed_q)}
@@ -183,7 +181,7 @@ def solve(scheme: Scheme, method: str = "newton", tol: float = core.EPS, q_limit
             break
         model, Q = result["model"], generator_Q(result)
         violated = {}
-        for g in scheme.generators:
+        for g in model["scheme"].generators:
             q = Q[model["index"][g.node]]
             if g.node not in fixed_q and not (g.Q_min - 1e-6 <= q <= g.Q_max + 1e-6):
                 violated[g.node] = g.Q_min if q < g.Q_min else g.Q_max
