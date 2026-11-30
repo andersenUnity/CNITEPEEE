@@ -169,27 +169,49 @@ def generator_Q(result: dict) -> np.ndarray:
 
 
 def solve(scheme: Scheme, method: str = "newton", tol: float = core.EPS, q_limits: bool = True,
-          U0=None, max_switches: int = 20, **options) -> dict:
+          U0=None, max_switches: int = 20, U_tol: float = 1e-4, **options) -> dict:
     """Расчёт режима с учётом пределов Q генераторов (АРВ).
 
-    Генератор держит заданное U, пока Qmin ≤ Q ≤ Qmax. Если предел нарушен,
-    узел становится PQ с Q = Qmin или Qmax, и расчёт повторяется из найденной точки.
+    PV → PQ: генератор держит Uзад, пока Qmin ≤ Q ≤ Qmax. Если предел нарушен,
+    узел становится PQ с Q = Qmin или Qmax.
+    PQ → PV: генератор на Qmax возвращается в PV, если U > Uзад (он может
+    держать Uзад с меньшей Q); на Qmin — если U < Uзад.
+    После каждого переключения режим пересчитывается от найденных напряжений,
+    пока типы узлов не перестанут меняться (не больше max_switches раз;
+    если не устоялись — result["converged"] = False).
+    U_tol — допуск сравнения U с Uзад, кВ.
     """
     fixed_q: dict = {}
     result = run_method(build_model(scheme), method, tol, U0, **options)
-    for _ in range(max_switches):
+    settled = True
+    for _ in range(max_switches + 1):
         if not (q_limits and result["converged"]):
             break
-        model, Q = result["model"], generator_Q(result)
-        violated = {}
+        model, Q, U = result["model"], generator_Q(result), np.abs(result["U"])
+        new_fixed = dict(fixed_q)
         for g in model["scheme"].generators:
-            q = Q[model["index"][g.node]]
-            if g.node not in fixed_q and not (g.Q_min - 1e-6 <= q <= g.Q_max + 1e-6):
-                violated[g.node] = g.Q_min if q < g.Q_min else g.Q_max
-        if not violated:
+            i = model["index"][g.node]
+            if g.node not in fixed_q:                       # PV: проверить пределы Q
+                if Q[i] > g.Q_max + 1e-6:
+                    new_fixed[g.node] = g.Q_max
+                elif Q[i] < g.Q_min - 1e-6:
+                    new_fixed[g.node] = g.Q_min
+            elif fixed_q[g.node] == g.Q_max and U[i] > g.U_set + U_tol:
+                del new_fixed[g.node]                       # PQ на Qmax → обратно в PV
+            elif fixed_q[g.node] == g.Q_min and U[i] < g.U_set - U_tol:
+                del new_fixed[g.node]                       # PQ на Qmin → обратно в PV
+        if new_fixed == fixed_q:
             break
-        fixed_q |= violated
-        result = run_method(build_model(scheme, fixed_q), method, tol, result["U"], **options)
+        if _ == max_switches:
+            settled = False
+            break
+        fixed_q = new_fixed
+        model = build_model(scheme, fixed_q)
+        # старт — найденный режим; у PV-узлов модуль U = Uзад (в ядре он не меняется)
+        start = result["U"].copy()
+        start[model["pv"]] = model["U0"][model["pv"]].real * np.exp(1j * np.angle(start[model["pv"]]))
+        result = run_method(model, method, tol, start, **options)
+    result["converged"] = result["converged"] and settled
     result["q_limited"] = sorted(fixed_q)
     return result
 
