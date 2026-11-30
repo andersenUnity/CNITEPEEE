@@ -15,11 +15,12 @@ data/rastr_scheme.py     ИСХОДНЫЕ ДАННЫЕ, вручную внес�
 run.py                   точка входа расчёта
 results/                 сгенерированные файлы (в git не попадают)
     uur.txt              система УУР в численном виде
-    results.xlsx         Таблица 1 и разности с RastrWin3
+    results.xlsx         листы «Ветви», «Узлы» и отклонения от RastrWin3
 src/powerflow/           расчётное ядро (только функции, без классов)
     iterations.py        Ньютон, Зейделя, Левенберг–Марквардт на массивах numpy
     network.py           данные → Y, S(U), U0, pv/pq; токи и перетоки
-    tables.py            Таблица 1, разности с RastrWin3 (абс./%), текст УУР
+    tables.py            таблицы «Ветви» и «Узлы», отклонения от RastrWin3,
+                          текст УУР
     cli.py               этапы расчёта и запись результатов
 docs/
     assignment.md        формулировка требований
@@ -55,8 +56,12 @@ pip install -e .
 uv run python run.py
 ```
 
-Программа печатает этапы расчёта, три метода, Таблицу 1 и разности с
-RastrWin3. Результаты сохраняются в `results/`.
+Программа печатает этапы расчёта, три метода, таблицы «Ветви» и «Узлы» и
+отклонения от RastrWin3. Результаты сохраняются в `results/`.
+
+В `results.xlsx` шесть листов: `Ветви`, `Узлы`, `Отклонения — ветви`,
+`Отклонения — ветви, %`, `Отклонения — узлы`, `Отклонения — узлы, %`.
+Мощность базисно-балансирующего узла записана в колонках `Pг/Qг` узла 12.
 
 Пределы `Qmin/Qmax` генераторов хранятся в данных, но переключение узла из PV
 в PQ при выходе за предел не выполняется: для текущей схемы эти пределы не
@@ -93,8 +98,9 @@ from data.rastr_scheme import U_NOM, LINES, ...  # переменные схем
 data = {"U_NOM": U_NOM, "LINES": LINES, ...}      # словарь для расчёта (см. run.py)
 network = pf.assemble_network(data)               # network["Y"], ["S"], ["U0"], ["pv"], ["pq"]
 result = pf.solve(data, "newton")                 # решение выбранным методом
-print(pf.tables.comparison_table({"Ньютон": result}))   # Таблица 1
-print(pf.tables.deviation_table({"Ньютон": result}, relative=True))  # Δ, %
+print(pf.tables.branch_table({"Ньютон": result}))       # ветви
+print(pf.tables.node_table({"Ньютон": result}))         # узлы
+print(pf.tables.branch_deviation_table({"Ньютон": result}, relative=True))  # Δ, %
 ```
 
 ## Библиотеки

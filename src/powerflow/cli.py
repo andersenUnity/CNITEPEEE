@@ -59,20 +59,25 @@ def run_calculation(results_dir: Path) -> None:
               f"max|f|={result['error_trace'][-1]:.2e}")
 
     step(4, 4, "Результаты и сравнение с RastrWin3")
-    table1 = tables.comparison_table(results)
-    print("\nТаблица 1")
-    print(table1)
+    branch = tables.branch_table(results)
+    nodes = tables.node_table(results)
+    print("\nВетви")
+    print(branch)
+    print("\nУзлы")
+    print(nodes)
 
-    sheets = {"Таблица 1": table1}
+    sheets = {"Ветви": branch, "Узлы": nodes}
     if data["RASTR_REFERENCE"]:
-        dev_abs = tables.deviation_table(results)
-        dev_pct = tables.deviation_table(results, relative=True)
-        sheets["Разности с Rastr"] = dev_abs
-        sheets["Разности с Rastr, %"] = dev_pct
-        print("\nРазности с Rastr, абс.")
-        print(dev_abs)
-        print("\nРазности с Rastr, %")
-        print(dev_pct)
+        deviations = {
+            "Отклонения — ветви": tables.branch_deviation_table(results),
+            "Отклонения — ветви, %": tables.branch_deviation_table(results, relative=True),
+            "Отклонения — узлы": tables.node_deviation_table(results),
+            "Отклонения — узлы, %": tables.node_deviation_table(results, relative=True),
+        }
+        for name, table in deviations.items():
+            sheets[name] = table
+            print(f"\n{name}")
+            print(table)
 
     out = results_dir / "results.xlsx"
     try:
