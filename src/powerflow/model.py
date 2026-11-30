@@ -23,7 +23,7 @@ from __future__ import annotations
 import numpy as np
 
 from . import core
-from .elements import MICRO, Scheme
+from .elements import CONSTANT_POWER, MICRO, Scheme
 
 SQRT3 = np.sqrt(3)
 
@@ -87,35 +87,46 @@ def build_model(scheme: Scheme, fixed_q: dict | None = None, verbose: bool = Fal
     index = {node: i for i, node in enumerate(nodes)}
     n = len(nodes)
 
-    # --- матрица узловых проводимостей Y: Y = 0, затем += вклад каждой ветви и шунта ---
-    Y = np.zeros((n, n), dtype=complex)
+    # --- матрица узловых проводимостей: Y = Σ вкладов ветвей и шунтов ---
     say("Линии (П-схема), y = 1/(R + jX):")
     for line in scheme.lines:
-        say("  " + line.add_to_Y(Y, index))
+        say("  " + line.describe())
     say("\nТрансформаторы (Г-схема + идеальный трансформатор):")
     for transformer in scheme.transformers:
-        say("  " + transformer.add_to_Y(Y, index))
+        say("  " + transformer.describe())
     if scheme.shunts:
         say("\nШунты узлов (БСК, реакторы):")
     for shunt in scheme.shunts:
-        say("  " + shunt.add_to_Y(Y, index))
+        say("  " + shunt.describe())
+    Y = sum((element.admittance(index, n) for element in [*scheme.branches, *scheme.shunts]),
+            np.zeros((n, n), dtype=complex))
 
-    # --- векторы: U_nom, U0, генерация, нагрузка и коэффициенты СХН ---
-    U_nom = np.array([node.U_nom for node in scheme.nodes], dtype=float)
-    U0 = U_nom.astype(complex)                      # плоский старт
-    S_gen = np.zeros(n, dtype=complex)
-    S_load_nom = np.zeros(n, dtype=complex)
-    coef_P = np.tile([1.0, 0.0, 0.0], (n, 1))
-    coef_Q = np.tile([1.0, 0.0, 0.0], (n, 1))
-    base = index[scheme.base]
-    U0[base] = scheme.U_base * np.exp(1j * np.deg2rad(scheme.delta_base))
+    # --- векторы генерации и нагрузки: S = Σ вкладов генераторов и нагрузок ---
     say("\nВекторы S и U0 (плоский старт: U0 = Uном):")
     say(f"  Базисно-балансирующий узел {scheme.base}: U{scheme.base}(0) = {scheme.U_base:g} кВ, "
         f"δ = {scheme.delta_base:g}°")
     for generator in scheme.generators:
-        say("  " + generator.add_to_S(S_gen, U0, index, fixed_q.get(generator.node)))
+        say("  " + generator.describe(fixed_q.get(generator.node)))
     for load in scheme.loads:
-        say("  " + load.add_to_S(S_load_nom, coef_P, coef_Q, index))
+        say("  " + load.describe())
+    S_gen = sum((g.generation(index, n, fixed_q.get(g.node)) for g in scheme.generators),
+                np.zeros(n, dtype=complex))
+    S_load_nom = sum((load.nominal_load(index, n) for load in scheme.loads),
+                     np.zeros(n, dtype=complex))
+
+    # --- коэффициенты СХН по узлам (без нагрузки — P, Q не зависят от U) ---
+    characteristic = {load.node: load.characteristic for load in scheme.loads}
+    coef_P = np.array([characteristic.get(node, CONSTANT_POWER).P for node in nodes], dtype=float)
+    coef_Q = np.array([characteristic.get(node, CONSTANT_POWER).Q for node in nodes], dtype=float)
+
+    # --- типы узлов и начальное приближение («плоский старт») ---
+    base = index[scheme.base]
+    pv = [index[g.node] for g in scheme.generators if g.node not in fixed_q]
+    pq = [i for i in range(n) if i != base and i not in pv]
+    U_nom = np.array([node.U_nom for node in scheme.nodes], dtype=float)
+    U_set = {index[g.node]: g.U_set for g in scheme.generators if g.node not in fixed_q}
+    U_base = scheme.U_base * np.exp(1j * np.deg2rad(scheme.delta_base))
+    U0 = np.array([U_base if i == base else U_set.get(i, U_nom[i]) for i in range(n)], dtype=complex)
 
     def load(U_abs):
         """Нагрузка узлов при модулях напряжений U_abs с учётом СХН, МВА."""
@@ -134,10 +145,6 @@ def build_model(scheme: Scheme, fixed_q: dict | None = None, verbose: bool = Fal
         dP = S_load_nom.real * (coef_P[:, 1] + 2 * coef_P[:, 2] * u)
         dQ = S_load_nom.imag * (coef_Q[:, 1] + 2 * coef_Q[:, 2] * u)
         return -(dP + 1j * dQ) / U_nom
-
-    # --- типы узлов ---
-    pv = [index[g.node] for g in scheme.generators if g.node not in fixed_q]
-    pq = [i for i in range(n) if i != base and i not in pv]
 
     return {"scheme": scheme, "full_scheme": full, "off_nodes": off_nodes, "nodes": nodes, "index": index, "branches": scheme.branches,
             "Y": Y, "U_nom": U_nom, "S_gen": S_gen, "S_load_nom": S_load_nom,

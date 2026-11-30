@@ -127,11 +127,13 @@ def _jacobian_polar(Y, dS_dU, delta, U_abs, angle_idx, pq) -> Array:
     return _jacobian(Y, voltages(delta, U_abs), U_abs, angle_idx, pq, dS_dU)
 
 
-def _apply(delta: Array, U_abs: Array, dx: Array, angle_idx: Array, pq: Array) -> None:
-    """x ← x + Δx: поправки углов (рад), затем модулей (кВ)."""
+def _apply(delta: Array, U_abs: Array, dx: Array, angle_idx: Array, pq: Array) -> tuple[Array, Array]:
+    """Новые (δ, |U|) = x + Δx: поправки углов (рад), затем модулей (кВ). Входные массивы не меняются."""
     n_angles = len(angle_idx)
-    delta[angle_idx] += dx[:n_angles]
-    U_abs[pq] += dx[n_angles:]
+    new_delta, new_U_abs = delta.copy(), U_abs.copy()
+    new_delta[angle_idx] += dx[:n_angles]
+    new_U_abs[pq] += dx[n_angles:]
+    return new_delta, new_U_abs
 
 
 def _max_residual(f: Array) -> float:
@@ -174,7 +176,7 @@ def newton(Y: Array, S: Specified, U0: Array, pv, pq, tol: float = EPS,
             dx = np.linalg.solve(_jacobian_polar(Y, dS_dU, delta, U_abs, angle_idx, pq), -f)
         except np.linalg.LinAlgError:          # вырожденная матрица Якоби
             break
-        _apply(delta, U_abs, dx, angle_idx, pq)
+        delta, U_abs = _apply(delta, U_abs, dx, angle_idx, pq)
         f = _residuals_polar(Y, S_function, delta, U_abs, angle_idx, pq)
     return voltages(delta, U_abs), False, iteration, history
 
@@ -209,7 +211,7 @@ def gradient(Y: Array, S: Specified, U0: Array, pv, pq, tol: float = EPS,
         if not Jg @ Jg > 0:
             break
         h = (grad @ grad) / (Jg @ Jg)    # оптимальная длина шага
-        _apply(delta, U_abs, -h * grad * D, angle_idx, pq)   # шаг по антиградиенту
+        delta, U_abs = _apply(delta, U_abs, -h * grad * D, angle_idx, pq)   # шаг по антиградиенту
         f = _residuals_polar(Y, S_function, delta, U_abs, angle_idx, pq)
     return voltages(delta, U_abs), False, iteration, history
 
@@ -243,8 +245,7 @@ def levenberg_marquardt(Y: Array, S: Specified, U0: Array, pv, pq, tol: float = 
         JtJ_diag = np.diag(np.diag(JtJ))
         for _ in range(max_retries):
             dx = np.linalg.solve(JtJ + damping * JtJ_diag, -grad)
-            delta_trial, U_abs_trial = delta.copy(), U_abs.copy()
-            _apply(delta_trial, U_abs_trial, dx, angle_idx, pq)
+            delta_trial, U_abs_trial = _apply(delta, U_abs, dx, angle_idx, pq)
             f_trial = _residuals_polar(Y, S_function, delta_trial, U_abs_trial, angle_idx, pq)
             Phi_trial = 0.5 * f_trial @ f_trial
             if Phi_trial < Phi:       # удачный шаг — ближе к методу Ньютона

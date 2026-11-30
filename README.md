@@ -84,15 +84,16 @@ U, converged, iterations, history = core.newton(Y, S, U0, pv, pq, tol=0.001)
 #   U0 — начальные напряжения; pv, pq — индексы генераторных и нагрузочных узлов
 ```
 
-Матрицы из элементов схемы — каждый элемент сам добавляет свой вклад:
+Матрицы из элементов схемы — каждый элемент возвращает свой вклад (новую
+матрицу, ничего не меняя снаружи), общая матрица — их сумма:
 
 ```python
-import numpy as np
-from powerflow.elements import Line, Transformer
+from powerflow.elements import Line
 
 index = {2: 0, 3: 1}                   # номер узла → строка матрицы
-Y = np.zeros((2, 2), dtype=complex)
-Line(2, 3, R=6.36, X=10.325, B=109.88).add_to_Y(Y, index)   # Yii += y + jB/2, Yij −= y
+Y_23 = Line(2, 3, R=6.36, X=10.325, B=109.88).admittance(index, n=2)
+# [[y + jB/2, −y], [−y, y + jB/2]]
+Y = sum(element.admittance(index, n) for element in elements)   # Y = Σ Y_k
 ```
 
 Вся схема из `input/scheme.py`:
