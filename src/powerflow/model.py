@@ -35,8 +35,8 @@ SQRT3 = float(np.sqrt(3))
 
 METHOD_NAMES: dict[Method, str] = {
     "newton": "Метод Ньютона",
+    "modified_newton": "Модифицированный метод Ньютона",
     "gradient": "Градиентный метод",
-    "levenberg_marquardt": "Метод Левенберга–Марквардта",
 }
 
 __all__ = [

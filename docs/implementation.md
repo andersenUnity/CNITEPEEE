@@ -31,7 +31,7 @@ model.build_model()     Scheme.active()        — убрать отключён
    Model                Y, S(U), dS/dU, U0, pv, pq     (неизменяемая запись)
       │
       ▼
-model.solve()           run_method() → core.newton / gradient / levenberg_marquardt
+model.solve()           run_method() → core.newton / modified_newton / gradient
       │                 + переключение генераторов PV ↔ PQ по пределам Q
       ▼
    Result               U, converged, iterations, history, q_limited
@@ -230,9 +230,9 @@ solution = core.METHODS[method](model.Y, model.S, U0, model.pv, model.pq,
 return Result(model=model, U=solution.U, converged=solution.converged, ...)
 ```
 
-`core.METHODS` — словарь `{"newton": newton, "gradient": gradient,
-"levenberg_marquardt": levenberg_marquardt}`. Устройство методов —
-[docs/methods.md](methods.md), разделы 4, 5, 7.
+`core.METHODS` — словарь `{"newton": newton, "modified_newton": modified_newton,
+"gradient": gradient}`. Устройство методов — [docs/methods.md](methods.md),
+разделы 4, 5, 6.
 
 ### 5.2. С учётом пределов Q: `solve`
 

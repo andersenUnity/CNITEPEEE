@@ -56,7 +56,7 @@ PowerFunction = Callable[[FloatArray], ComplexArray]   # S(|U|), dS/d|U|(|U|)
 Specified = ComplexArray | PowerFunction
 Indices = Sequence[int] | IntArray
 
-Method = Literal["newton", "gradient", "levenberg_marquardt"]
+Method = Literal["newton", "modified_newton", "gradient"]
 
 
 class Solution(NamedTuple):
@@ -203,6 +203,42 @@ def newton(Y: ComplexArray, S: Specified, U0: ComplexArray, pv: Indices, pq: Ind
     return Solution(voltages(delta, U_abs), False, iteration, history)
 
 
+def modified_newton(Y: ComplexArray, S: Specified, U0: ComplexArray, pv: Indices, pq: Indices,
+                    tol: float = EPS, max_iter: int = 100, dS_dU: PowerFunction | None = None,
+                    jacobian_update: int | None = None) -> Solution:
+    """Модифицированный метод Ньютона: матрица Якоби вычисляется один раз.
+
+        J(x_0) · Δx = −f(x_k),     x_{k+1} = x_k + Δx.
+
+    Обратная матрица J(x_0)⁻¹ находится один раз, на итерации остаётся только
+    невязка f и умножение J⁻¹·f. Сходимость линейная.
+    jacobian_update — пересчитывать J каждые m итераций (None — никогда).
+    Возвращает Solution(U, converged, iterations, history).
+    """
+    S_function = _as_function(S)
+    _, pq_idx, angle_idx = _indices(pv, pq)
+    delta, U_abs = _start(U0)
+    history: list[float] = []
+    f = _residuals_polar(Y, S_function, delta, U_abs, angle_idx, pq_idx)
+    J_inv: FloatArray | None = None
+    for iteration in range(max_iter + 1):
+        max_residual = _max_residual(f)
+        history.append(max_residual)
+        if max_residual < tol:
+            return Solution(voltages(delta, U_abs), True, iteration, history)
+        if iteration == max_iter or not max_residual < DIVERGENCE_LIMIT:
+            break
+        if J_inv is None or (jacobian_update and iteration % jacobian_update == 0):
+            try:
+                J_inv = np.linalg.inv(_jacobian_polar(Y, dS_dU, delta, U_abs, angle_idx, pq_idx))
+            except np.linalg.LinAlgError:      # вырожденная матрица Якоби
+                break
+        dx = -J_inv @ f                        # Δx = −J(x_0)⁻¹ · f(x_k)
+        delta, U_abs = _apply(delta, U_abs, dx, angle_idx, pq_idx)
+        f = _residuals_polar(Y, S_function, delta, U_abs, angle_idx, pq_idx)
+    return Solution(voltages(delta, U_abs), False, iteration, history)
+
+
 def gradient(Y: ComplexArray, S: Specified, U0: ComplexArray, pv: Indices, pq: Indices,
              tol: float = EPS, max_iter: int = 20000, dS_dU: PowerFunction | None = None,
              U_nom: FloatArray | None = None) -> Solution:
@@ -238,52 +274,8 @@ def gradient(Y: ComplexArray, S: Specified, U0: ComplexArray, pv: Indices, pq: I
     return Solution(voltages(delta, U_abs), False, iteration, history)
 
 
-def levenberg_marquardt(Y: ComplexArray, S: Specified, U0: ComplexArray, pv: Indices,
-                        pq: Indices, tol: float = EPS, max_iter: int = 100,
-                        dS_dU: PowerFunction | None = None, damping: float = 1e-3,
-                        damping_factor: float = 10.0) -> Solution:
-    """Метод Левенберга–Марквардта.
-
-        (JᵀJ + λ·diag(JᵀJ)) · Δx = −Jᵀf,      λ = damping.
-
-    Удачный шаг (Φ уменьшилась): λ ← λ/ν; неудачный: откат, λ ← λ·ν (ν = damping_factor).
-    Возвращает Solution(U, converged, iterations, history).
-    """
-    max_retries = 50                  # попыток подобрать λ на одной итерации
-    S_function = _as_function(S)
-    _, pq_idx, angle_idx = _indices(pv, pq)
-    delta, U_abs = _start(U0)
-    history: list[float] = []
-    f = _residuals_polar(Y, S_function, delta, U_abs, angle_idx, pq_idx)
-    Phi = 0.5 * f @ f
-    for iteration in range(max_iter + 1):
-        max_residual = _max_residual(f)
-        history.append(max_residual)
-        if max_residual < tol:
-            return Solution(voltages(delta, U_abs), True, iteration, history)
-        if iteration == max_iter:
-            break
-        J = _jacobian_polar(Y, dS_dU, delta, U_abs, angle_idx, pq_idx)
-        JtJ, grad = J.T @ J, J.T @ f
-        JtJ_diag = np.diag(np.diag(JtJ))
-        for _ in range(max_retries):
-            dx = np.linalg.solve(JtJ + damping * JtJ_diag, -grad)
-            delta_trial, U_abs_trial = _apply(delta, U_abs, dx, angle_idx, pq_idx)
-            f_trial = _residuals_polar(Y, S_function, delta_trial, U_abs_trial, angle_idx, pq_idx)
-            Phi_trial = 0.5 * f_trial @ f_trial
-            if Phi_trial < Phi:       # удачный шаг — ближе к методу Ньютона
-                delta, U_abs = delta_trial, U_abs_trial
-                damping /= damping_factor
-                f, Phi = f_trial, Phi_trial
-                break
-            damping *= damping_factor  # неудачный шаг — шаг короче
-        else:
-            break                      # не удалось уменьшить Φ
-    return Solution(voltages(delta, U_abs), False, iteration, history)
-
-
 METHODS: dict[Method, Callable[..., Solution]] = {
     "newton": newton,
+    "modified_newton": modified_newton,
     "gradient": gradient,
-    "levenberg_marquardt": levenberg_marquardt,
 }
