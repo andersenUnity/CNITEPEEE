@@ -9,7 +9,7 @@
 
 Запуск:  uv run python lab01/main.py
 
-Результаты — в lab01/results/: results.xlsx (все таблицы), uur.txt (система УУР).
+Результаты — в lab01/results/results.xlsx (все таблицы).
 """
 
 from pathlib import Path
@@ -71,9 +71,6 @@ print(f"\nГенераторные (PV) узлы: {pv_nodes}; нагрузочн
 print(f"Неизвестные: углы δ узлов {pv_nodes + pq_nodes}, модули U узлов {pq_nodes}")
 print(f"Уравнений: {len(pv_nodes) + len(pq_nodes)} по P + {len(pq_nodes)} по Q "
       f"= {len(pv_nodes) + 2 * len(pq_nodes)}")
-equations_file = RESULTS_DIR / "uur.txt"
-equations_file.write_text(report.equations_text(model), encoding="utf-8")
-print(f"Система УУР в численном виде — {equations_file}")
 
 # --- 5. Решение УУР тремя методами -------------------------------------------
 header(f"5. Решение УУР (ε = {TOL} МВА)")

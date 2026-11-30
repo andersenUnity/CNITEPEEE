@@ -246,37 +246,3 @@ def base_and_generators(result: dict) -> pd.DataFrame:
     table = pd.DataFrame(rows, index=["Расчёт", "RastrWin"]).T
     table["Δ"] = table["Расчёт"] - table["RastrWin"]
     return table
-
-
-def equations_text(model: dict, digits: int = 4) -> str:
-    """Система уравнений установившегося режима в форме баланса мощностей
-    (п. 4 задания 1) с численными G_ij, B_ij и правыми частями при Uном."""
-    Y, nodes = model["Y"], model["nodes"]
-    base = model["base"]
-    lines = [(f"Базисно-балансирующий узел {nodes[base]}: U{nodes[base]} = {abs(model['U0'][base]):g} кВ, "
-              f"δ{nodes[base]} = {np.rad2deg(np.angle(model['U0'][base])):g}°")]
-    for i in model["pv"]:
-        lines.append(f"Генераторный узел {nodes[i]}: U{nodes[i]} = {abs(model['U0'][i]):g} кВ (задано)")
-    lines.append("")
-    S_nominal = model["S"](model["U_nom"])
-
-    def terms(i: int, quantity: str) -> str:
-        parts = []
-        for j in np.flatnonzero(Y[i]):
-            G, B = round(Y[i, j].real, digits), round(Y[i, j].imag, digits)
-            a, b = nodes[i], nodes[j]
-            if i == j:
-                parts.append(f"{G if quantity == 'P' else -B:g}·U{a}")
-            elif quantity == "P":
-                parts.append(f"U{b}·({G:g}·cos δ{a}{b} + {B:g}·sin δ{a}{b})")
-            else:
-                parts.append(f"U{b}·({G:g}·sin δ{a}{b} − {B:g}·cos δ{a}{b})")
-        return " + ".join(parts)
-
-    for i in sorted(model["pv"] + model["pq"]):
-        lines.append(f"P{nodes[i]}: U{nodes[i]}·[{terms(i, 'P')}] = {S_nominal[i].real:.3f}")
-        if i in model["pq"]:
-            lines.append(f"Q{nodes[i]}: U{nodes[i]}·[{terms(i, 'Q')}] = {S_nominal[i].imag:.3f}")
-    lines += ["", ("δij = δi − δj; G, B — См; U — кВ; правые части — Pг − Pн, Qг − Qн при Uном "
-                   "(с СХН нагрузка зависит от U).")]
-    return "\n".join(lines)
