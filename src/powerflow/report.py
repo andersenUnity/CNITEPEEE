@@ -1,10 +1,4 @@
-"""Таблицы для отчёта по результату расчёта (Result из model.solve).
-
-Таблица 1 методички — «Сравнительные результаты расчётов УУР различными
-методами»: для каждого элемента сети (линии, нагрузки, трансформаторы)
-ток I_ij, А; мощность S_ij, МВА; напряжение U_i, кВ.
-Результаты RastrWin3 для сравнения — scheme.rastr в input/scheme.py.
-"""
+"""Таблицы отчёта. docs/implementation.md, раздел 7."""
 
 from __future__ import annotations
 
@@ -16,18 +10,17 @@ from .model import SQRT3, Model, Result, branch_flows
 
 
 def _current_A(S: complex, U_abs: float) -> float:
-    """Ток по мощности (МВА) и линейному напряжению (кВ), А."""
+    """I = |S| / (√3·U), А."""
     return abs(S) / (SQRT3 * U_abs) * 1e3
 
 
 def node_table(result: Result) -> pd.DataFrame:
-    """Напряжения узлов, генерация, нагрузка (с СХН), выдача шунтов."""
     model, U = result.model, result.U
     U_abs = np.abs(U)
     S_load = model.load(U_abs)
     S_gen = core.node_powers(model.Y, U) + S_load
     pq_without_generation = [i for i in model.pq if model.S_gen[i] == 0]
-    S_gen[pq_without_generation] = 0          # убрать численный шум
+    S_gen[pq_without_generation] = 0          # численный шум
     y_shunt = np.zeros(len(model.nodes), dtype=complex)
     for shunt in model.scheme.shunts:
         y_shunt[model.index[shunt.node]] += shunt.y
@@ -42,14 +35,13 @@ def node_table(result: Result) -> pd.DataFrame:
 
 
 def branch_table(result: Result) -> pd.DataFrame:
-    """Перетоки в начале и конце ветвей (направление начало → конец), потери, токи."""
     rows = []
     for flow in branch_flows(result):
         Sij, Sji = flow.Sij, flow.Sji
         rows.append({
             "Ветвь": flow.name,
             "Pнач, МВт": Sij.real, "Qнач, Мвар": Sij.imag,
-            "Pкон, МВт": -Sji.real, "Qкон, Мвар": -Sji.imag,   # пришло в узел конца
+            "Pкон, МВт": -Sji.real, "Qкон, Мвар": -Sji.imag,
             "dP, МВт": (Sij + Sji).real, "dQ, Мвар": (Sij + Sji).imag,
             "Iнач, А": abs(flow.Ii) / SQRT3 * 1e3, "Iкон, А": abs(flow.Ij) / SQRT3 * 1e3,
         })
@@ -57,8 +49,7 @@ def branch_table(result: Result) -> pd.DataFrame:
 
 
 def power_balance(result: Result) -> pd.DataFrame:
-    """Проверка по балансу мощностей (п. 7 задания 1):
-    Генерация = Нагрузка + Потери в ветвях + Потребление шунтов узлов."""
+    """Генерация = нагрузка + потери + шунты."""
     model, U = result.model, result.U
     nodes = node_table(result)
     S_gen = (nodes["Pг, МВт"] + 1j * nodes["Qг, Мвар"]).to_numpy()
@@ -82,15 +73,8 @@ def power_balance(result: Result) -> pd.DataFrame:
                          "Q, Мвар": {k: v.imag for k, v in rows.items()}})
 
 
-# ---------------------------------------------------------------------------
-# Таблица 1 и сравнение с RastrWin3
-# ---------------------------------------------------------------------------
-
-
 def element_table(result: Result) -> pd.DataFrame:
-    """I_ij, S_ij, U_i по элементам сети: линии, нагрузки, трансформаторы.
-    Ветви — ток и мощность в начале, напряжение узла начала; нагрузки —
-    ток и мощность нагрузки (с СХН), напряжение узла."""
+    """I_ij, S_ij, U_i для таблицы 1."""
     model, U = result.model, result.U
     U_abs = np.abs(U)
     flows = branch_flows(result)
@@ -111,7 +95,6 @@ def element_table(result: Result) -> pd.DataFrame:
 
 
 def rastr_element_table(model: Model) -> pd.DataFrame | None:
-    """Те же величины по данным RastrWin3 (scheme.rastr)."""
     rastr = model.scheme.rastr
     if not rastr:
         return None
@@ -123,7 +106,7 @@ def rastr_element_table(model: Model) -> pd.DataFrame | None:
             if values is None:
                 continue
             rows[branch.name] = (values[2], complex(values[0], values[1]), U_rastr[branch.start])
-        if kind == "Линия":   # нагрузки — между линиями и трансформаторами
+        if kind == "Линия":   # нагрузки — после линий
             U_abs = np.array([U_rastr[node] for node in model.nodes])
             S_load = model.load(U_abs)
             for load in model.scheme.loads:
@@ -145,7 +128,6 @@ def _table1_block(values: pd.DataFrame) -> pd.DataFrame:
 
 
 def table1(results: dict[str, Result]) -> pd.DataFrame:
-    """Таблица 1: результаты методов и RastrWin3 рядом."""
     blocks = {label: _table1_block(element_table(result)) for label, result in results.items()}
     rastr = rastr_element_table(next(iter(results.values())).model)
     if rastr is not None:
@@ -161,8 +143,7 @@ def _rastr_table(results: dict[str, Result]) -> pd.DataFrame:
 
 
 def deviations(results: dict[str, Result], relative: bool = False) -> pd.DataFrame:
-    """Разности «расчёт − RastrWin3» по элементам сети для каждого метода
-    (в А, МВт, Мвар, кВ или, при relative=True, в % от RastrWin3)."""
+    """Расчёт − RastrWin3; relative=True — в %."""
     rastr = _rastr_table(results)
     blocks = {}
     for label, result in results.items():
@@ -181,7 +162,6 @@ def deviations(results: dict[str, Result], relative: bool = False) -> pd.DataFra
 
 
 def accuracy_summary(results: dict[str, Result]) -> pd.DataFrame:
-    """Наибольшие по модулю отклонения от RastrWin3 и число итераций по методам."""
     absolute, percent = deviations(results), deviations(results, relative=True)
     rows: dict[str, dict[str, float]] = {}
     for label, result in results.items():
@@ -193,7 +173,6 @@ def accuracy_summary(results: dict[str, Result]) -> pd.DataFrame:
 
 
 def node_comparison(results: dict[str, Result]) -> pd.DataFrame:
-    """Напряжения узлов (модуль и угол): методы, RastrWin3, разности."""
     model = next(iter(results.values())).model
     rastr = model.scheme.rastr
     if not rastr:
@@ -210,7 +189,6 @@ def node_comparison(results: dict[str, Result]) -> pd.DataFrame:
 
 
 def base_and_generators(result: Result) -> pd.DataFrame:
-    """Мощность базисного узла и Q генераторов: расчёт и RastrWin3."""
     model = result.model
     nodes = node_table(result)
     rastr = model.scheme.rastr

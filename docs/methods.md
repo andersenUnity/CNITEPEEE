@@ -146,7 +146,7 @@ $$
 
 ### 2.4. Реализация
 
-[`core.node_powers`](../src/powerflow/core.py#L95) считает $\dot S_i$ сразу для
+[`core.node_powers`](../src/powerflow/core.py#L57) считает $\dot S_i$ сразу для
 всех узлов в комплексной форме — это та же формула (2.1), только без
 расписывания на $\sin$ и $\cos$:
 
@@ -155,7 +155,7 @@ def node_powers(Y, U):
     return U * np.conj(Y @ U)          # S_i = U_i · conj(Σ_j Y_ij U_j)
 ```
 
-[`core._mismatch`](../src/powerflow/core.py#L119) собирает вектор невязок $f$:
+[`core._mismatch`](../src/powerflow/core.py#L75) собирает вектор невязок $f$:
 активные небалансы для узлов PV и PQ, реактивные — только для PQ:
 
 ```python
@@ -261,7 +261,7 @@ $$
 
 ### 3.3. Реализация
 
-[`core._jacobian`](../src/powerflow/core.py#L125):
+[`core._jacobian`](../src/powerflow/core.py#L81):
 
 ```python
 I = Y @ U                                   # токи узлов
@@ -369,7 +369,7 @@ $10^{-3}$ — это и есть квадратичная сходимость.
 
 ### 4.5. Реализация
 
-[`core.newton`](../src/powerflow/core.py#L177):
+[`core.newton`](../src/powerflow/core.py#L131):
 
 ```python
 S_function = _as_function(S)                  # S_зад(U): константа или с учётом СХН
@@ -395,12 +395,12 @@ return Solution(voltages(delta, U_abs), False, iteration, history)
 
 Вспомогательные функции:
 
-* [`_apply`](../src/powerflow/core.py#L151) — $x + \Delta x$: первые
+* [`_apply`](../src/powerflow/core.py#L105) — $x + \Delta x$: первые
   $n_{\mathrm{PV}} + n_{\mathrm{PQ}}$ элементов $\Delta x$ прибавляются к углам,
   остальные — к модулям PQ-узлов. Возвращает новые массивы, исходные не
   меняет;
-* [`_residuals_polar`](../src/powerflow/core.py#L139) и
-  [`_jacobian_polar`](../src/powerflow/core.py#L145) — $f$ и $J$ по углам и
+* [`_residuals_polar`](../src/powerflow/core.py#L95) и
+  [`_jacobian_polar`](../src/powerflow/core.py#L100) — $f$ и $J$ по углам и
   модулям: собирают $\dot U = U e^{j\delta}$ и вызывают `_mismatch` и `_jacobian`;
 * `np.linalg.solve` — решение линейной системы методом Гаусса (LU-разложение).
 
@@ -515,7 +515,7 @@ $m = 3$ — 4 итерации и 2 вычисления $J$; со старта 
 
 ### 5.6. Реализация
 
-[`core.modified_newton`](../src/powerflow/core.py#L206):
+[`core.modified_newton`](../src/powerflow/core.py#L155):
 
 ```python
 f = _residuals_polar(Y, S_function, delta, U_abs, angle_idx, pq_idx)     # f(x(0))
@@ -529,8 +529,7 @@ for iteration in range(max_iter + 1):
         break
     if J_inv is None or (jacobian_update and iteration % jacobian_update == 0):
         J_inv = np.linalg.inv(_jacobian_polar(...))         # п. 2: J₀⁻¹ — один раз
-    dx = -J_inv @ f                                         # п. 5: Δx = −J₀⁻¹ f
-    delta, U_abs = _apply(delta, U_abs, dx, angle_idx, pq_idx)              # п. 6
+    delta, U_abs = _apply(delta, U_abs, -J_inv @ f, angle_idx, pq_idx)      # пп. 5–6: x + (−J₀⁻¹ f)
     f = _residuals_polar(Y, S_function, delta, U_abs, angle_idx, pq_idx)
 ```
 
@@ -693,7 +692,7 @@ $g_z = J_z^{\mathsf T} f$. Число обусловленности падае�
 
 ### 6.7. Реализация
 
-[`core.gradient`](../src/powerflow/core.py#L242):
+[`core.gradient`](../src/powerflow/core.py#L185):
 
 ```python
 U_nom = np.abs(np.asarray(U0)) if U_nom is None else np.asarray(U_nom, dtype=float)
@@ -814,13 +813,13 @@ $$
 $$
 
 В коде — `Model.load`, `Model.S`, `Model.dS_dU` в
-[`model.py`](../src/powerflow/model.py#L65); добавка вычитается в
+[`model.py`](../src/powerflow/model.py#L54); добавка вычитается в
 `core._jacobian` (раздел 3.3).
 
 ### 8.3. Генераторы с АРВ: пределы Q
 
 Генератор держит $U_{\text{зад}}$ (PV-узел), пока его $Q$ в пределах
-$[Q_{\min}, Q_{\max}]$. Функция [`model.solve`](../src/powerflow/model.py#L289)
+$[Q_{\min}, Q_{\max}]$. Функция [`model.solve`](../src/powerflow/model.py#L241)
 после каждого расчёта проверяет генераторы:
 
 * **PV → PQ:** $Q > Q_{\max}$ (или $Q < Q_{\min}$) — узел становится PQ с

@@ -1,15 +1,6 @@
-"""Задание 1. Схема замещения ЭЭС и уравнения её УР.
-Итерационные методы решения систем нелинейных узловых уравнений (СНАУ).
+"""Задание 1: расчёт УР тремя методами и сравнение с RastrWin3.
 
-Исходные данные — input/scheme.py: элементы схемы —
-объекты, каждый сам добавляет свой вклад в матрицу Y или вектор S.
-Порядок расчёта: данные → матрица Y, вектор S, вектор U0 → решение УУР тремя
-методами (Ньютона, градиентный, Левенберга–Марквардта) → мощности, перетоки,
-токи, баланс → таблица 1 и сравнение с RastrWin3.
-
-Запуск:  uv run python lab01/main.py
-
-Результаты — в lab01/results/results.xlsx (все таблицы).
+Запуск: uv run python lab01/main.py. Результаты — lab01/results/results.xlsx.
 """
 
 from pathlib import Path
@@ -23,7 +14,7 @@ from powerflow import report
 
 HERE = Path(__file__).parent
 RESULTS_DIR = HERE / "results"
-TOL = 0.001        # точность ε: max|f_i| < ε, МВА (f — вектор невязок)
+TOL = 0.001        # ε, МВА
 
 pd.set_option("display.float_format", lambda value: f"{value:.4f}")
 pd.set_option("display.width", 200)
