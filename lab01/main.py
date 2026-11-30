@@ -99,14 +99,11 @@ header("7. Проверка по балансу мощностей")
 balance = report.power_balance(newton)
 print(balance)
 
-# --- 8–9. Таблица 1 и сравнение с RastrWin3 ----------------------------------
-header("9. Таблица 1 — сравнение методов и RastrWin3")
-table1 = report.table1(results)
-print(table1)
+# --- 8. Сравнение с RastrWin3 -----------------------------------------------
 excel_sheets = {
     "Матрица Y": Y_table,
     "Узлы": node_table, "Ветви": branch_table, "БУ и генераторы": base_table,
-    "Баланс": balance, "Таблица 1": table1,
+    "Баланс": balance,
     "Итерации": pd.DataFrame({label: pd.Series(r["history"]) for label, r in results.items()}),
 }
 if scheme.rastr:
@@ -124,6 +121,12 @@ if scheme.rastr:
     print(nodes_vs_rastr)
     excel_sheets |= {"Разности с Rastr": deviations, "Разности с Rastr, %": deviations_percent,
                      "Точность": accuracy, "Узлы vs Rastr": nodes_vs_rastr}
+
+# --- 9. Таблица 1 ------------------------------------------------------------
+header("9. Таблица 1 — сравнение методов и RastrWin3")
+table1 = report.table1(results)
+print(table1)
+excel_sheets["Таблица 1"] = table1
 
 excel_file = RESULTS_DIR / "results.xlsx"
 with pd.ExcelWriter(excel_file) as writer:
