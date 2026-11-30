@@ -41,7 +41,7 @@ def branch_table(results: dict[str, dict]) -> pd.DataFrame:
     """Перетоки P/Q начала и Imax по ветвям для методов и RastrWin3."""
     network = next(iter(results.values()))["network"]
     branches = network["branches"]
-    index = pd.Index([branch["name"] for branch in branches], name="Элемент сети")
+    index = pd.Index([branch["name"] for branch in branches])
     blocks = {}
 
     for label, result in results.items():
@@ -86,7 +86,7 @@ def _node_frame(network: dict, U_abs: np.ndarray, delta: np.ndarray,
         "Qн, Мвар": q_load,
         "Qш, Мвар": q_shunt,
     }
-    return pd.DataFrame(values, index=pd.Index(network["nodes"], name="Узел"))
+    return pd.DataFrame(values, index=pd.Index(network["nodes"]))
 
 
 def _calculated_node_frame(network: dict, U: np.ndarray) -> pd.DataFrame:

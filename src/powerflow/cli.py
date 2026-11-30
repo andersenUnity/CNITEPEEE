@@ -83,8 +83,12 @@ def run_calculation(results_dir: Path) -> None:
     try:
         with pd.ExcelWriter(out) as writer:
             for name, table in sheets.items():
-                if table is not None:
-                    table.to_excel(writer, sheet_name=name[:31])
+                if table is None:
+                    continue
+                sheet = name[:31]
+                table.to_excel(writer, sheet_name=sheet)
+                # Строка под именем индекса не нужна — данных нет, только пусто.
+                writer.sheets[sheet].delete_rows(table.columns.nlevels + 1)
         print(f"\nExcel: {out}")
     except PermissionError:
         print(f"\nExcel не записан (файл занят): {out}")
