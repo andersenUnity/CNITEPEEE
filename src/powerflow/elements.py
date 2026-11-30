@@ -1,14 +1,14 @@
 """Элементы схемы замещения — объекты, которые задаются вручную в input/scheme.py.
 
-Каждый элемент возвращает свой вклад — новую матрицу или вектор,
-ничего не меняя снаружи. Общие матрица и векторы — сумма вкладов:
+Каждый элемент только отдаёт свой вклад и ничего не меняет:
 
-    Y      = Σ admittance(index, n)     ветви и шунты: матрица n×n
-    S_gen  = Σ generation(index, n)     генераторы: вектор Pг (+ jQ на пределе)
-    S_load = Σ nominal_load(index, n)   нагрузки: вектор Pн + jQн при Uном
+    admittance()    ветви, шунты: (узлы, матрица вклада) — 2×2 у ветви, 1×1 у шунта
+    generation()    генератор: (узел, Pг или Pг + jQпред)
+    nominal_load()  нагрузка: (узел, Pн + jQн при Uном)
+    describe()      текст вклада для вывода в задании 1
 
-    index — {номер узла: номер строки матрицы}, n — число узлов.
-    describe() — текст вклада для вывода в задании 1.
+Матрицу Y и векторы S из этих вкладов собирает model.py: создаёт их один раз
+и вписывает вклады в ячейки своих узлов.
 
 Единицы: напряжения — кВ, мощности — МВт / Мвар, R и X — Ом, G и B — мкСм.
 Знаки проводимостей — аналитические: ёмкостная (линии, БСК) с плюсом,
@@ -81,13 +81,14 @@ class Line:
         """Поперечная проводимость всей линии jB, См (на каждый конец — половина)."""
         return 1j * self.B * MICRO
 
-    def admittance(self, index: dict[int, int], n: int) -> np.ndarray:
-        """Вклад линии в матрицу Y (матрица n×n)."""
-        i, j, y, half = index[self.start], index[self.end], self.y, self.y_shunt / 2
-        Y = np.zeros((n, n), dtype=complex)
-        Y[i, i] = Y[j, j] = y + half
-        Y[i, j] = Y[j, i] = -y
-        return Y
+    def admittance(self) -> tuple[tuple[int, int], np.ndarray]:
+        """Узлы (начало, конец) и вклад линии в Y — матрица 2×2:
+                    i          j
+            i [ y + jB/2     −y     ]
+            j [   −y       y + jB/2 ]"""
+        y, half = self.y, self.y_shunt / 2
+        return (self.start, self.end), np.array([[y + half, -y],
+                                                 [-y, y + half]])
 
     def describe(self) -> str:
         s, e = self.start, self.end
@@ -127,15 +128,15 @@ class Transformer:
         """Проводимость намагничивания G + jB, См (в узле начала)."""
         return complex(self.G, self.B) * MICRO
 
-    def admittance(self, index: dict[int, int], n: int) -> np.ndarray:
-        """Вклад трансформатора в матрицу Y (матрица n×n)."""
-        i, j, y, kt = index[self.start], index[self.end], self.y, complex(self.kt)
-        Y = np.zeros((n, n), dtype=complex)
-        Y[i, i] = y + self.y_shunt
-        Y[j, j] = y / abs(kt) ** 2          # сначала модуль Кт, потом квадрат
-        Y[i, j] = -y / kt
-        Y[j, i] = -y / np.conj(kt)          # при вещественном Кт — то же, что Y[i, j]
-        return Y
+    def admittance(self) -> tuple[tuple[int, int], np.ndarray]:
+        """Узлы (начало, конец) и вклад трансформатора в Y — матрица 2×2:
+                         i                  j
+            i [ y + (G + jB)          −y/Кт    ]
+            j [ −y/conj(Кт)         y/|Кт|²    ]
+        |Кт|² — сначала модуль, потом квадрат; при вещественном Кт матрица симметрична."""
+        y, kt = self.y, complex(self.kt)
+        return (self.start, self.end), np.array([[y + self.y_shunt, -y / kt],
+                                                 [-y / np.conj(kt), y / abs(kt) ** 2]])
 
     def describe(self) -> str:
         s, e, y, kt = self.start, self.end, self.y, complex(self.kt)
@@ -160,11 +161,9 @@ class Shunt:
     def y(self) -> complex:
         return complex(self.G, self.B) * MICRO
 
-    def admittance(self, index: dict[int, int], n: int) -> np.ndarray:
-        """Вклад шунта в матрицу Y (матрица n×n, ненулевой — один диагональный элемент)."""
-        Y = np.zeros((n, n), dtype=complex)
-        Y[index[self.node], index[self.node]] = self.y
-        return Y
+    def admittance(self) -> tuple[tuple[int], np.ndarray]:
+        """Узел и вклад шунта в Y — матрица 1×1: [G + jB]."""
+        return (self.node,), np.array([[self.y]])
 
     def describe(self) -> str:
         return f"Шунт в узле {self.node}: G + jB = {self.y:.6f} → Y{self.node}{self.node}: G + jB"
@@ -185,11 +184,9 @@ class Generator:
     Q_max: float = np.inf
     on: bool = True
 
-    def generation(self, index: dict[int, int], n: int, fixed_q: float | None = None) -> np.ndarray:
-        """Вклад в вектор генерации: PV — только P; на пределе по Q (fixed_q) — P + jQпред."""
-        S = np.zeros(n, dtype=complex)
-        S[index[self.node]] = self.P if fixed_q is None else complex(self.P, fixed_q)
-        return S
+    def generation(self, fixed_q: float | None = None) -> tuple[int, complex]:
+        """Узел и генерация: PV — только P; на пределе по Q (fixed_q) — P + jQпред."""
+        return self.node, complex(self.P, 0.0 if fixed_q is None else fixed_q)
 
     def describe(self, fixed_q: float | None = None) -> str:
         if fixed_q is None:
@@ -207,11 +204,9 @@ class Load:
     characteristic: LoadCharacteristic = field(default_factory=LoadCharacteristic)
     on: bool = True
 
-    def nominal_load(self, index: dict[int, int], n: int) -> np.ndarray:
-        """Вклад в вектор нагрузки при Uном: Pн + jQн."""
-        S = np.zeros(n, dtype=complex)
-        S[index[self.node]] = complex(self.P, self.Q)
-        return S
+    def nominal_load(self) -> tuple[int, complex]:
+        """Узел и нагрузка при Uном: Pн + jQн."""
+        return self.node, complex(self.P, self.Q)
 
     def describe(self) -> str:
         return (f"Нагрузка {self.node}: Sн{self.node} = {self.P:g} + {self.Q:g}j, "

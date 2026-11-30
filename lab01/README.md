@@ -12,9 +12,10 @@ uv run python lab01/main.py
 ## Что выводит программа
 
 1. **Исходные данные** — все элементы схемы (объекты из `input/scheme.py`).
-2. **Матрица Y и вектор S** — сумма вкладов элементов: Y = Σ Y_k, S = Σ S_k
-   (`admittance`, `generation`, `nominal_load` в `src/powerflow/elements.py`;
-   каждый возвращает новую матрицу или вектор). Вклад линии: `Yii, Yjj: y + jB/2`,
+2. **Матрица Y и вектор S** — элементы отдают свои вклады (`admittance`,
+   `generation`, `nominal_load` в `src/powerflow/elements.py`), а
+   `admittance_matrix` и `node_vector` (`model.py`) создают Y и S один раз и
+   вписывают вклады в ячейки узлов элемента. Вклад линии (матрица 2×2): `Yii, Yjj: y + jB/2`,
    `Yij = Yji: −y`; трансформатора: `Yii: y + (G + jB)`, `Yjj: y/|Кт|²`,
    `Yij: −y/Кт`, `Yji: −y/conj(Кт)`; БСК: `Yii: jB`. Матрица Y выводится в комплексном виде G + jB.
 3. **Вектор S** = (Pг − Pн) + j(Qг − Qн) при Uном (с СХН пересчитывается по U).

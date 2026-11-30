@@ -45,7 +45,7 @@ for group in (scheme.nodes, scheme.generators, scheme.loads, scheme.shunts,
         print(f"  {element}")
 
 # --- 2. Матрица узловых проводимостей Y (п. 4) -------------------------------
-header("2. Формирование Y и S: сумма вкладов элементов, Y = Σ Y_k, S = Σ S_k")
+header("2. Формирование Y и S: вклады элементов вписываются в ячейки их узлов")
 model = pf.build_model(scheme, verbose=True)
 Y_table = pd.DataFrame(model["Y"], index=model["nodes"], columns=model["nodes"]).map(
     lambda y: f"{y.real:.4f}{y.imag:+.4f}j" if y != 0 else "0")

@@ -34,9 +34,11 @@ __all__ = [
     "METHOD_NAMES",
     "MICRO",
     "SQRT3",
+    "admittance_matrix",
     "branch_flows",
     "build_model",
     "generator_Q",
+    "node_vector",
     "run_method",
     "solve",
 ]
@@ -58,8 +60,32 @@ def _check(scheme: Scheme) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Формирование матриц: каждый элемент добавляет свой вклад
+# Формирование матриц: элементы отдают вклады, сборщик вписывает их по узлам
 # ---------------------------------------------------------------------------
+
+
+def admittance_matrix(elements: list, index: dict[int, int]) -> np.ndarray:
+    """Матрица узловых проводимостей Y из вкладов ветвей и шунтов.
+
+    Y создаётся один раз (нули); вклад каждого элемента — маленькая матрица
+    2×2 (ветвь) или 1×1 (шунт) — прибавляется в ячейки его узлов.
+    Элементы ничего не меняют; меняется только Y, созданная здесь же.
+    """
+    n = len(index)
+    Y = np.zeros((n, n), dtype=complex)
+    for element in elements:
+        nodes, Y_k = element.admittance()
+        rows = [index[node] for node in nodes]
+        Y[np.ix_(rows, rows)] += Y_k
+    return Y
+
+
+def node_vector(contributions: list[tuple[int, complex]], index: dict[int, int]) -> np.ndarray:
+    """Вектор по узлам из пар (узел, значение); значения одного узла складываются."""
+    vector = np.zeros(len(index), dtype=complex)
+    for node, value in contributions:
+        vector[index[node]] += value
+    return vector
 
 
 def build_model(scheme: Scheme, fixed_q: dict | None = None, verbose: bool = False) -> dict:
@@ -87,7 +113,7 @@ def build_model(scheme: Scheme, fixed_q: dict | None = None, verbose: bool = Fal
     index = {node: i for i, node in enumerate(nodes)}
     n = len(nodes)
 
-    # --- матрица узловых проводимостей: Y = Σ вкладов ветвей и шунтов ---
+    # --- матрица узловых проводимостей: вклады ветвей и шунтов ---
     say("Линии (П-схема), y = 1/(R + jX):")
     for line in scheme.lines:
         say("  " + line.describe())
@@ -98,10 +124,9 @@ def build_model(scheme: Scheme, fixed_q: dict | None = None, verbose: bool = Fal
         say("\nШунты узлов (БСК, реакторы):")
     for shunt in scheme.shunts:
         say("  " + shunt.describe())
-    Y = sum((element.admittance(index, n) for element in [*scheme.branches, *scheme.shunts]),
-            np.zeros((n, n), dtype=complex))
+    Y = admittance_matrix([*scheme.branches, *scheme.shunts], index)
 
-    # --- векторы генерации и нагрузки: S = Σ вкладов генераторов и нагрузок ---
+    # --- векторы генерации и нагрузки ---
     say("\nВекторы S и U0 (плоский старт: U0 = Uном):")
     say(f"  Базисно-балансирующий узел {scheme.base}: U{scheme.base}(0) = {scheme.U_base:g} кВ, "
         f"δ = {scheme.delta_base:g}°")
@@ -109,10 +134,8 @@ def build_model(scheme: Scheme, fixed_q: dict | None = None, verbose: bool = Fal
         say("  " + generator.describe(fixed_q.get(generator.node)))
     for load in scheme.loads:
         say("  " + load.describe())
-    S_gen = sum((g.generation(index, n, fixed_q.get(g.node)) for g in scheme.generators),
-                np.zeros(n, dtype=complex))
-    S_load_nom = sum((load.nominal_load(index, n) for load in scheme.loads),
-                     np.zeros(n, dtype=complex))
+    S_gen = node_vector([g.generation(fixed_q.get(g.node)) for g in scheme.generators], index)
+    S_load_nom = node_vector([load.nominal_load() for load in scheme.loads], index)
 
     # --- коэффициенты СХН по узлам (без нагрузки — P, Q не зависят от U) ---
     characteristic = {load.node: load.characteristic for load in scheme.loads}
