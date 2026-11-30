@@ -47,25 +47,25 @@ for group in (scheme.nodes, scheme.generators, scheme.loads, scheme.shunts,
 # --- 2. Матрица узловых проводимостей Y (п. 4) -------------------------------
 header("2. Формирование Y и S: вклады элементов вписываются в ячейки их узлов")
 model = pf.build_model(scheme, verbose=True)
-Y_table = pd.DataFrame(model["Y"], index=model["nodes"], columns=model["nodes"]).map(
+Y_table = pd.DataFrame(model.Y, index=model.nodes, columns=model.nodes).map(
     lambda y: f"{y.real:.4f}{y.imag:+.4f}j" if y != 0 else "0")
 print("\nY = G + jB, См:")
 print(Y_table)
 
 # --- 3. Вектор задающих мощностей S ------------------------------------------
 header("3. Вектор задающих мощностей S = (Pг − Pн) + j(Qг − Qн), МВА (при Uном)")
-S_nominal = model["S"](model["U_nom"])
-for node, S in zip(model["nodes"], S_nominal):
+S_nominal = model.S(model.U_nom)
+for node, S in zip(model.nodes, S_nominal):
     print(f"  S{node} = {S:.3f}")
 print("С СХН нагрузка пересчитывается по напряжению на каждой итерации; "
       "у базисного узла S не задаётся, у генераторных используется только P.")
 
 # --- 4. Вектор начального приближения U0 и система уравнений -----------------
 header("4. Вектор начального приближения U0, кВ («плоский старт»)")
-for node, U in zip(model["nodes"], model["U0"]):
+for node, U in zip(model.nodes, model.U0):
     print(f"  U{node}(0) = {U:.3f}")
-pv_nodes = [model["nodes"][i] for i in model["pv"]]
-pq_nodes = [model["nodes"][i] for i in model["pq"]]
+pv_nodes = [model.nodes[i] for i in model.pv]
+pq_nodes = [model.nodes[i] for i in model.pq]
 print(f"\nГенераторные (PV) узлы: {pv_nodes}; нагрузочные (PQ): {pq_nodes}")
 print(f"Неизвестные: углы δ узлов {pv_nodes + pq_nodes}, модули U узлов {pq_nodes}")
 print(f"Уравнений: {len(pv_nodes) + len(pq_nodes)} по P + {len(pq_nodes)} по Q "
@@ -73,14 +73,14 @@ print(f"Уравнений: {len(pv_nodes) + len(pq_nodes)} по P + {len(pq_nod
 
 # --- 5. Решение УУР тремя методами -------------------------------------------
 header(f"5. Решение УУР (ε = {TOL} МВА)")
-results = {}
+results: dict[str, pf.model.Result] = {}
 for key in pf.core.METHODS:
     result = pf.solve(scheme, key, tol=TOL)
-    results[result["method"]] = result
-    status = "сошёлся" if result["converged"] else "НЕ сошёлся"
-    limited = f"; на пределе по Q: {result['q_limited']}" if result["q_limited"] else ""
-    print(f"{result['method']}: {status} за {result['iterations']} итераций, "
-          f"max|f| = {result['history'][-1]:.2e}{limited}")
+    results[result.method_name] = result
+    status = "сошёлся" if result.converged else "НЕ сошёлся"
+    limited = f"; на пределе по Q: {result.q_limited}" if result.q_limited else ""
+    print(f"{result.method_name}: {status} за {result.iterations} итераций, "
+          f"max|f| = {result.history[-1]:.2e}{limited}")
 newton = results["Метод Ньютона"]
 
 # --- 6. Режим: узлы, перетоки, токи, мощность БУ ------------------------------
@@ -104,7 +104,7 @@ excel_sheets = {
     "Матрица Y": Y_table,
     "Узлы": node_table, "Ветви": branch_table, "БУ и генераторы": base_table,
     "Баланс": balance,
-    "Итерации": pd.DataFrame({label: pd.Series(r["history"]) for label, r in results.items()}),
+    "Итерации": pd.DataFrame({label: pd.Series(r.history) for label, r in results.items()}),
 }
 if scheme.rastr:
     header("8. Разности «расчёт − RastrWin3» по элементам сети")

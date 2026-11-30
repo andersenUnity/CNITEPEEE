@@ -402,11 +402,11 @@ from input.scheme import scheme            # input/scheme.py
 model = pf.build_model(scheme)             # Y, S(U), U0, pv, pq
 
 result = pf.run_method(model, "newton")    # ε = 0,001 МВА по умолчанию
-print(result["iterations"], result["history"])   # max|f| на каждой итерации
+print(result.iterations, result.history)   # max|f| на каждой итерации
 
 # Плохое начальное приближение (базисный узел не трогаем — его U задано)
-pq_mask = np.isin(range(len(model["U0"])), model["pq"])
-U0 = np.where(pq_mask, 0.8 * model["U0"], model["U0"])
+pq_mask = np.isin(range(len(model.U0)), model.pq)
+U0 = np.where(pq_mask, 0.8 * model.U0, model.U0)
 pf.run_method(model, "levenberg_marquardt", U0=U0)
 
 ```

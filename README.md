@@ -59,8 +59,30 @@ pip install -e .
    генераторами, нагрузками и шунтами. Знаки проводимостей —
    аналитические: ёмкостная с плюсом, индуктивная с минусом (в RastrWin3 наоборот).
    Результаты RastrWin3 для сравнения — `scheme.rastr` в том же файле.
+   Элементы неизменяемые и проверяются при создании: например, `Line(..., B=-109.88)`
+   (знак RastrWin3) сразу даст ошибку.
 2. **Задание 1:** `uv run python lab01/main.py` — см. [lab01/README.md](lab01/README.md).
 Результаты пишутся в `lab01/results/` (в git не попадают).
+
+## Проверка типов
+
+Код полностью аннотирован; mypy в строгом режиме проверяет его без запуска
+(опечатки в полях, неверные типы аргументов, забытая проверка на `None`):
+
+```bash
+uv run mypy
+```
+
+Что типизировано:
+
+* элементы схемы и записи `Model`, `Result`, `BranchFlow` — неизменяемые
+  `dataclass(frozen=True)`: поля читаются как `model.Y`, `result.U`;
+* массивы — `NDArray[np.complex128]` (Y, U, S) и `NDArray[np.float64]` (|U|, δ, f, J);
+* имя метода — `Literal["newton", "gradient", "levenberg_marquardt"]`;
+* результаты RastrWin3 — `RastrResults` (`TypedDict`).
+
+Размеры матриц и единицы измерения типами не проверяются — для них проверки
+значений при создании элементов (`__post_init__` в `elements.py`).
 
 ## Методы расчёта УР
 
@@ -102,7 +124,7 @@ Y = admittance_matrix(elements, index)   # Y = 0, затем Y[узлы элем
 import powerflow as pf
 
 from input.scheme import scheme       # объект Scheme со всеми элементами
-model = pf.build_model(scheme)         # model["Y"], model["S"], model["U0"], model["pv"], model["pq"]
+model = pf.build_model(scheme)         # model.Y, model.S, model.U0, model.pv, model.pq
 result = pf.solve(scheme, "newton")    # расчёт с учётом пределов Q генераторов
 print(pf.report.node_table(result))    # U, δ, генерация, нагрузка, БСК
 print(pf.report.branch_table(result))  # перетоки, потери, токи

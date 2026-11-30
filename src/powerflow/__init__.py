@@ -4,10 +4,10 @@
 (Node, Line, Transformer, Shunt, Generator, Load) и добавляются в Scheme.
 
 Модули:
-    elements  — объекты элементов; каждый сам добавляет свой вклад в Y или S;
+    elements  — неизменяемые объекты элементов; каждый отдаёт свой вклад в Y или S;
     core      — методы Ньютона, градиентный, Левенберга–Марквардта на массивах numpy
                 (про объекты ничего не знает);
-    model     — сборка Y, S(U), U0 из элементов, расчёт с пределами Q, перетоки;
+    model     — сборка Y, S(U), U0 из элементов (Model), расчёт с пределами Q (Result), перетоки;
     report    — таблицы: узлы, ветви, баланс, таблица 1, сравнение с RastrWin3.
 """
 
@@ -23,7 +23,7 @@ from .elements import (
     Shunt,
     Transformer,
 )
-from .model import branch_flows, build_model, run_method, solve
+from .model import Model, Result, branch_flows, build_model, run_method, solve
 
 __all__ = [
     "EPS",
@@ -31,7 +31,9 @@ __all__ = [
     "Line",
     "Load",
     "LoadCharacteristic",
+    "Model",
     "Node",
+    "Result",
     "Scheme",
     "Shunt",
     "Transformer",

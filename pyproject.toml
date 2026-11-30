@@ -11,6 +11,10 @@ dependencies = [
 ]
 
 [dependency-groups]
+dev = [
+    "mypy>=2.4.1",
+    "pandas-stubs>=3.1.0.261029",
+]
 notebook = [
     "jupyterlab>=4.2",
 ]
@@ -21,3 +25,7 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/powerflow", "input"]
+
+[tool.mypy]
+strict = true
+files = ["src", "lab01", "input"]

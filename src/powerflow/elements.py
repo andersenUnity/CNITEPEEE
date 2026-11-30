@@ -1,5 +1,10 @@
 """Элементы схемы замещения — объекты, которые задаются вручную в input/scheme.py.
 
+Элементы неизменяемые (frozen): после создания их поля не меняются.
+Изменённый элемент — новый объект: dataclasses.replace(line, on=False).
+Значения проверяются при создании (__post_init__): например, ёмкостная
+проводимость линии с минусом (знак RastrWin3) сразу даёт ошибку.
+
 Каждый элемент только отдаёт свой вклад и ничего не меняет:
 
     admittance()    ветви, шунты: (узлы, матрица вклада) — 2×2 у ветви, 1×1 у шунта
@@ -14,18 +19,29 @@
 Знаки проводимостей — аналитические: ёмкостная (линии, БСК) с плюсом,
 индуктивная (намагничивание трансформаторов, реакторы) с минусом.
 
-Схема (Scheme) — просто набор элементов; расчётное ядро (core.py) про эти
-объекты ничего не знает и работает только с полученными массивами.
+Схема (Scheme) — набор элементов; расчётное ядро (core.py) про эти объекты
+ничего не знает и работает только с полученными массивами.
 """
 
 from __future__ import annotations
 
 import copy
+import math
 from dataclasses import dataclass, field
+from typing import ClassVar, TypedDict
 
 import numpy as np
+from numpy.typing import NDArray
 
 MICRO = 1e-6            # мкСм → См
+
+ComplexMatrix = NDArray[np.complex128]
+Coefficients = tuple[float, float, float]
+
+
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise ValueError(message)
 
 
 # ---------------------------------------------------------------------------
@@ -33,18 +49,27 @@ MICRO = 1e-6            # мкСм → См
 # ---------------------------------------------------------------------------
 
 
-@dataclass
+@dataclass(frozen=True)
 class Node:
     """Узел схемы: номер (как в RastrWin3) и номинальное напряжение, кВ."""
     number: int
     U_nom: float
 
+    def __post_init__(self) -> None:
+        _require(self.U_nom > 0, f"Узел {self.number}: Uном должно быть > 0")
 
-@dataclass
+
+@dataclass(frozen=True)
 class LoadCharacteristic:
     """СХН: P = Pн·(a0 + a1·u + a2·u²), Q = Qн·(b0 + b1·u + b2·u²), u = U/Uном."""
-    P: tuple[float, float, float] = (1.0, 0.0, 0.0)
-    Q: tuple[float, float, float] = (1.0, 0.0, 0.0)
+    P: Coefficients = (1.0, 0.0, 0.0)
+    Q: Coefficients = (1.0, 0.0, 0.0)
+
+    def __post_init__(self) -> None:
+        for name, coefficients in (("P", self.P), ("Q", self.Q)):
+            _require(math.isclose(sum(coefficients), 1.0, abs_tol=1e-6),
+                     f"СХН {name}{coefficients}: сумма коэффициентов должна быть 1 "
+                     "(при U = Uном нагрузка равна номинальной)")
 
 
 CONSTANT_POWER = LoadCharacteristic()       # P, Q не зависят от U
@@ -55,7 +80,7 @@ CONSTANT_POWER = LoadCharacteristic()       # P, Q не зависят от U
 # ---------------------------------------------------------------------------
 
 
-@dataclass
+@dataclass(frozen=True)
 class Line:
     """Линия, П-схема замещения: R + jX и ёмкостная проводимость B (по B/2 на конец)."""
     start: int
@@ -64,12 +89,22 @@ class Line:
     X: float            # Ом
     B: float = 0.0      # мкСм, ёмкостная — с плюсом
     on: bool = True     # False — ветвь отключена
-    kind = "Линия"
-    kt = None           # у линии коэффициента трансформации нет
+    kind: ClassVar[str] = "Линия"
+
+    def __post_init__(self) -> None:
+        _require(self.start != self.end, f"{self.name}: начало и конец совпадают")
+        _require(self.R >= 0 and self.X >= 0 and (self.R, self.X) != (0, 0),
+                 f"{self.name}: нужно R ≥ 0, X ≥ 0 и R + jX ≠ 0")
+        _require(self.B >= 0, f"{self.name}: ёмкостная B должна быть ≥ 0 "
+                              "(знаки аналитические, в RastrWin3 — наоборот)")
 
     @property
     def name(self) -> str:
         return f"{self.kind} {self.start}-{self.end}"
+
+    @property
+    def is_transformer(self) -> bool:
+        return False
 
     @property
     def y(self) -> complex:
@@ -81,14 +116,14 @@ class Line:
         """Поперечная проводимость всей линии jB, См (на каждый конец — половина)."""
         return 1j * self.B * MICRO
 
-    def admittance(self) -> tuple[tuple[int, int], np.ndarray]:
+    def admittance(self) -> tuple[tuple[int, ...], ComplexMatrix]:
         """Узлы (начало, конец) и вклад линии в Y — матрица 2×2:
                     i          j
             i [ y + jB/2     −y     ]
             j [   −y       y + jB/2 ]"""
         y, half = self.y, self.y_shunt / 2
         return (self.start, self.end), np.array([[y + half, -y],
-                                                 [-y, y + half]])
+                                                 [-y, y + half]], dtype=np.complex128)
 
     def describe(self) -> str:
         s, e = self.start, self.end
@@ -101,7 +136,7 @@ class Line:
         return y * (Ui - Uj) + half * Ui, y * (Uj - Ui) + half * Uj
 
 
-@dataclass
+@dataclass(frozen=True)
 class Transformer:
     """Трансформатор: Г-схема, сопротивление и G + jB приведены к началу (стороне ВН);
     идеальный трансформатор с Кт = U_конца / U_начала (может быть комплексным)."""
@@ -113,11 +148,24 @@ class Transformer:
     B: float = 0.0      # мкСм, индуктивная (намагничивание) — с минусом
     kt: complex = 1.0
     on: bool = True
-    kind = "Тр-р"
+    kind: ClassVar[str] = "Тр-р"
+
+    def __post_init__(self) -> None:
+        _require(self.start != self.end, f"{self.name}: начало и конец совпадают")
+        _require(self.R >= 0 and self.X >= 0 and (self.R, self.X) != (0, 0),
+                 f"{self.name}: нужно R ≥ 0, X ≥ 0 и R + jX ≠ 0")
+        _require(self.G >= 0, f"{self.name}: G должна быть ≥ 0")
+        _require(self.B <= 0, f"{self.name}: индуктивная B намагничивания должна быть ≤ 0 "
+                              "(знаки аналитические, в RastrWin3 — наоборот)")
+        _require(self.kt != 0, f"{self.name}: Кт не может быть 0")
 
     @property
     def name(self) -> str:
         return f"{self.kind} {self.start}-{self.end}"
+
+    @property
+    def is_transformer(self) -> bool:
+        return True
 
     @property
     def y(self) -> complex:
@@ -128,7 +176,7 @@ class Transformer:
         """Проводимость намагничивания G + jB, См (в узле начала)."""
         return complex(self.G, self.B) * MICRO
 
-    def admittance(self) -> tuple[tuple[int, int], np.ndarray]:
+    def admittance(self) -> tuple[tuple[int, ...], ComplexMatrix]:
         """Узлы (начало, конец) и вклад трансформатора в Y — матрица 2×2:
                          i                  j
             i [ y + (G + jB)          −y/Кт    ]
@@ -136,7 +184,8 @@ class Transformer:
         |Кт|² — сначала модуль, потом квадрат; при вещественном Кт матрица симметрична."""
         y, kt = self.y, complex(self.kt)
         return (self.start, self.end), np.array([[y + self.y_shunt, -y / kt],
-                                                 [-y / np.conj(kt), y / abs(kt) ** 2]])
+                                                 [-y / kt.conjugate(), y / abs(kt) ** 2]],
+                                                dtype=np.complex128)
 
     def describe(self) -> str:
         s, e, y, kt = self.start, self.end, self.y, complex(self.kt)
@@ -146,10 +195,14 @@ class Transformer:
 
     def currents(self, Ui: complex, Uj: complex) -> tuple[complex, complex]:
         y, kt = self.y, complex(self.kt)
-        return (y + self.y_shunt) * Ui - y / kt * Uj, y / abs(kt) ** 2 * Uj - y / np.conj(kt) * Ui
+        return ((y + self.y_shunt) * Ui - y / kt * Uj,
+                y / abs(kt) ** 2 * Uj - y / kt.conjugate() * Ui)
 
 
-@dataclass
+Branch = Line | Transformer
+
+
+@dataclass(frozen=True)
 class Shunt:
     """Шунт в узле (БСК — B с плюсом, реактор — с минусом), мкСм."""
     node: int
@@ -157,13 +210,16 @@ class Shunt:
     G: float = 0.0
     on: bool = True
 
+    def __post_init__(self) -> None:
+        _require(self.G >= 0, f"Шунт в узле {self.node}: G должна быть ≥ 0")
+
     @property
     def y(self) -> complex:
         return complex(self.G, self.B) * MICRO
 
-    def admittance(self) -> tuple[tuple[int], np.ndarray]:
+    def admittance(self) -> tuple[tuple[int, ...], ComplexMatrix]:
         """Узел и вклад шунта в Y — матрица 1×1: [G + jB]."""
-        return (self.node,), np.array([[self.y]])
+        return (self.node,), np.array([[self.y]], dtype=np.complex128)
 
     def describe(self) -> str:
         return f"Шунт в узле {self.node}: G + jB = {self.y:.6f} → Y{self.node}{self.node}: G + jB"
@@ -174,15 +230,19 @@ class Shunt:
 # ---------------------------------------------------------------------------
 
 
-@dataclass
+@dataclass(frozen=True)
 class Generator:
     """Генератор с АРВ (PV-узел): заданы P и модуль U; Q — из расчёта в пределах Qmin…Qmax."""
     node: int
     P: float            # МВт
     U_set: float        # кВ
-    Q_min: float = -np.inf
-    Q_max: float = np.inf
+    Q_min: float = -math.inf
+    Q_max: float = math.inf
     on: bool = True
+
+    def __post_init__(self) -> None:
+        _require(self.U_set > 0, f"Генератор {self.node}: Uзад должно быть > 0")
+        _require(self.Q_min <= self.Q_max, f"Генератор {self.node}: нужно Qmin ≤ Qmax")
 
     def generation(self, fixed_q: float | None = None) -> tuple[int, complex]:
         """Узел и генерация: PV — только P; на пределе по Q (fixed_q) — P + jQпред."""
@@ -195,13 +255,13 @@ class Generator:
         return f"Генератор {self.node} (PQ, на пределе): Sг{self.node} = {self.P:g} {fixed_q:+g}j"
 
 
-@dataclass
+@dataclass(frozen=True)
 class Load:
     """Нагрузка: P, Q при Uном и СХН."""
     node: int
     P: float            # МВт
     Q: float            # Мвар
-    characteristic: LoadCharacteristic = field(default_factory=LoadCharacteristic)
+    characteristic: LoadCharacteristic = CONSTANT_POWER
     on: bool = True
 
     def nominal_load(self) -> tuple[int, complex]:
@@ -211,6 +271,22 @@ class Load:
     def describe(self) -> str:
         return (f"Нагрузка {self.node}: Sн{self.node} = {self.P:g} + {self.Q:g}j, "
                 f"СХН P{self.characteristic.P}, Q{self.characteristic.Q}")
+
+
+Element = Node | Line | Transformer | Shunt | Generator | Load
+
+
+# ---------------------------------------------------------------------------
+# Результаты RastrWin3 для сравнения
+# ---------------------------------------------------------------------------
+
+
+class RastrResults(TypedDict):
+    """Результаты расчёта того же режима в RastrWin3 (знаки — как в программе)."""
+    nodes: dict[int, tuple[float, float]]                  # узел: (U, кВ, δ, град)
+    S_base: complex                                        # мощность базисного узла, МВА
+    Q_gen: dict[int, float]                                # Q генераторов, Мвар
+    branches: dict[tuple[int, int], tuple[float, float, float]]   # (нач, кон): (Pнач, Qнач, Iнач)
 
 
 # ---------------------------------------------------------------------------
@@ -230,15 +306,27 @@ class Scheme:
     shunts: list[Shunt] = field(default_factory=list)
     generators: list[Generator] = field(default_factory=list)
     loads: list[Load] = field(default_factory=list)
-    rastr: dict | None = None   # результаты RastrWin3 для сравнения
+    rastr: RastrResults | None = None   # результаты RastrWin3 для сравнения
 
-    def add(self, *elements) -> Scheme:
+    def add(self, *elements: Element) -> Scheme:
         """Добавить элементы. В узле может быть не больше одного генератора
         и одной нагрузки; номера узлов не повторяются."""
         for element in elements:
-            if type(element) not in _LISTS:
-                raise TypeError(f"Неизвестный элемент схемы: {element!r}")
-            getattr(self, _LISTS[type(element)]).append(element)
+            match element:
+                case Node():
+                    self.nodes.append(element)
+                case Line():
+                    self.lines.append(element)
+                case Transformer():
+                    self.transformers.append(element)
+                case Shunt():
+                    self.shunts.append(element)
+                case Generator():
+                    self.generators.append(element)
+                case Load():
+                    self.loads.append(element)
+                case _:
+                    raise TypeError(f"Неизвестный элемент схемы: {element!r}")
             self.check_unique()
         return self
 
@@ -255,7 +343,7 @@ class Scheme:
                 raise ValueError(message.format(repeated))
 
     @property
-    def branches(self) -> list[Line | Transformer]:
+    def branches(self) -> list[Branch]:
         return [*self.lines, *self.transformers]
 
     def node(self, number: int) -> Node:
@@ -278,7 +366,7 @@ class Scheme:
         всеми своими генераторами, нагрузками и шунтами.
         Возвращает (рабочая схема, номера отключённых узлов).
         """
-        neighbours = {node.number: set() for node in self.nodes}
+        neighbours: dict[int, set[int]] = {node.number: set() for node in self.nodes}
         for branch in self.branches:
             if branch.on:
                 neighbours[branch.start].add(branch.end)
@@ -290,16 +378,13 @@ class Scheme:
                     reached.add(neighbour)
                     frontier.append(neighbour)
 
-        def keep(elements):
-            return [e for e in elements if e.on and getattr(e, "node", getattr(e, "start", None)) in reached]
-
-        part = Scheme(self.base, self.U_base, self.delta_base,
-                      nodes=[node for node in self.nodes if node.number in reached],
-                      lines=keep(self.lines), transformers=keep(self.transformers),
-                      shunts=keep(self.shunts), generators=keep(self.generators),
-                      loads=keep(self.loads), rastr=self.rastr)
+        part = Scheme(
+            self.base, self.U_base, self.delta_base,
+            nodes=[node for node in self.nodes if node.number in reached],
+            lines=[b for b in self.lines if b.on and b.start in reached],
+            transformers=[b for b in self.transformers if b.on and b.start in reached],
+            shunts=[s for s in self.shunts if s.on and s.node in reached],
+            generators=[g for g in self.generators if g.on and g.node in reached],
+            loads=[load for load in self.loads if load.on and load.node in reached],
+            rastr=self.rastr)
         return part, [node.number for node in self.nodes if node.number not in reached]
-
-
-_LISTS = {Node: "nodes", Line: "lines", Transformer: "transformers", Shunt: "shunts",
-          Generator: "generators", Load: "loads"}

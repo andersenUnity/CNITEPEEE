@@ -1,39 +1,51 @@
 """Математическая модель сети из схемы, заданной объектами (input/scheme.py).
 
     from input.scheme import scheme           # объект Scheme с элементами
-    model = build_model(scheme, verbose=True) # каждый элемент добавляет себя в Y и S
+    model = build_model(scheme, verbose=True) # Y, S(U), U0 из вкладов элементов
     result = solve(scheme, "newton")          # расчёт с учётом пределов Q генераторов
 
-model — словарь массивов для ядра (core.py):
-    nodes        номера узлов (порядок строк матриц), index — {узел: индекс}
-    Y            матрица узловых проводимостей, См
-    S, dS_dU     задающие мощности S(U_abs) = Sг − Sн(U) и производная (СХН)
-    U0           начальное приближение (плоский старт)
-    pv, pq       индексы генераторных и нагрузочных узлов; base — базисного
-    U_nom        номинальные напряжения;  load(U_abs) — нагрузка с СХН
-    branches     включённые ветви (Line, Transformer)
-    scheme       рабочая часть схемы (без отключённых элементов и узлов);
-    full_scheme  схема целиком; off_nodes — отключённые узлы
-
-result — словарь: model, U, converged, iterations, history, method, q_limited.
+Model, Result, BranchFlow — неизменяемые записи (frozen dataclass): поля
+читаются как model.Y, result.U; изменить их нельзя, изменённая запись —
+новый объект (dataclasses.replace).
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
+from typing import Any
+
 import numpy as np
 
 from . import core
-from .elements import CONSTANT_POWER, MICRO, Scheme
+from .core import ComplexArray, FloatArray, Method
+from .elements import (
+    CONSTANT_POWER,
+    MICRO,
+    Branch,
+    Generator,
+    Line,
+    Load,
+    Scheme,
+    Shunt,
+    Transformer,
+)
 
-SQRT3 = np.sqrt(3)
+SQRT3 = float(np.sqrt(3))
 
-METHOD_NAMES = {"newton": "Метод Ньютона", "gradient": "Градиентный метод",
-                "levenberg_marquardt": "Метод Левенберга–Марквардта"}
+METHOD_NAMES: dict[Method, str] = {
+    "newton": "Метод Ньютона",
+    "gradient": "Градиентный метод",
+    "levenberg_marquardt": "Метод Левенберга–Марквардта",
+}
 
 __all__ = [
     "METHOD_NAMES",
     "MICRO",
     "SQRT3",
+    "BranchFlow",
+    "Model",
+    "Result",
     "admittance_matrix",
     "branch_flows",
     "build_model",
@@ -42,6 +54,96 @@ __all__ = [
     "run_method",
     "solve",
 ]
+
+
+# ---------------------------------------------------------------------------
+# Записи
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Model:
+    """Массивы для ядра (core.py) и сведения о схеме."""
+    scheme: Scheme              # рабочая часть схемы (без отключённых элементов и узлов)
+    full_scheme: Scheme         # схема целиком
+    off_nodes: list[int]        # отключённые узлы (нет связи с базисным)
+    nodes: list[int]            # номера узлов в порядке строк матриц
+    index: dict[int, int]       # номер узла → индекс строки
+    Y: ComplexArray             # матрица узловых проводимостей, См
+    U_nom: FloatArray           # номинальные напряжения, кВ
+    S_gen: ComplexArray         # генерация, МВА (у PV-узлов — только P)
+    S_load_nom: ComplexArray    # нагрузка при Uном, МВА
+    coef_P: FloatArray          # коэффициенты СХН по P, n×3
+    coef_Q: FloatArray          # коэффициенты СХН по Q, n×3
+    U0: ComplexArray            # начальное приближение, кВ
+    base: int                   # индекс базисного узла
+    pv: list[int]               # индексы генераторных узлов
+    pq: list[int]               # индексы нагрузочных узлов
+    fixed_q: dict[int, float] = field(default_factory=dict)   # генераторы на пределе Q
+
+    @property
+    def branches(self) -> list[Branch]:
+        return self.scheme.branches
+
+    def load(self, U_abs: FloatArray) -> ComplexArray:
+        """Нагрузка узлов при модулях напряжений U_abs с учётом СХН, МВА."""
+        u = U_abs / self.U_nom
+        P, Q = self.coef_P, self.coef_Q
+        P_load = self.S_load_nom.real * (P[:, 0] + P[:, 1] * u + P[:, 2] * u ** 2)
+        Q_load = self.S_load_nom.imag * (Q[:, 0] + Q[:, 1] * u + Q[:, 2] * u ** 2)
+        return (P_load + 1j * Q_load).astype(np.complex128)
+
+    def S(self, U_abs: FloatArray) -> ComplexArray:
+        """Задающие мощности: S = Sг − Sн(U), МВА."""
+        return self.S_gen - self.load(U_abs)
+
+    def dS_dU(self, U_abs: FloatArray) -> ComplexArray:
+        """Производная задающей мощности по |U| (из-за СХН) — для матрицы Якоби."""
+        u = U_abs / self.U_nom
+        P, Q = self.coef_P, self.coef_Q
+        dP = self.S_load_nom.real * (P[:, 1] + 2 * P[:, 2] * u)
+        dQ = self.S_load_nom.imag * (Q[:, 1] + 2 * Q[:, 2] * u)
+        return (-(dP + 1j * dQ) / self.U_nom).astype(np.complex128)
+
+
+@dataclass(frozen=True)
+class Result:
+    """Результат расчёта режима."""
+    model: Model
+    U: ComplexArray             # комплексные напряжения узлов, кВ
+    converged: bool
+    iterations: int
+    history: list[float]        # max|f| на каждой итерации, МВА
+    method: Method
+    q_limited: list[int] = field(default_factory=list)   # генераторы на пределе по Q
+
+    @property
+    def method_name(self) -> str:
+        return METHOD_NAMES[self.method]
+
+
+@dataclass(frozen=True)
+class BranchFlow:
+    """Токи и мощности по концам ветви: Ii, Sij — втекают в ветвь из узла начала;
+    Ij, Sji — из узла конца. Потери: Sij + Sji. Токи — в кА·√3 (U в кВ)."""
+    branch: Branch
+    Ii: complex
+    Ij: complex
+    Sij: complex
+    Sji: complex
+
+    @property
+    def name(self) -> str:
+        return self.branch.name
+
+    @property
+    def losses(self) -> complex:
+        return self.Sij + self.Sji
+
+
+# ---------------------------------------------------------------------------
+# Проверка схемы
+# ---------------------------------------------------------------------------
 
 
 def _check(scheme: Scheme) -> None:
@@ -54,7 +156,8 @@ def _check(scheme: Scheme) -> None:
         for end in (branch.start, branch.end):
             if end not in numbers:
                 raise ValueError(f"{branch.name}: узла {end} нет в схеме")
-    for element in [*scheme.shunts, *scheme.generators, *scheme.loads]:
+    attached: list[Shunt | Generator | Load] = [*scheme.shunts, *scheme.generators, *scheme.loads]
+    for element in attached:
         if element.node not in numbers:
             raise ValueError(f"{element}: узла {element.node} нет в схеме")
 
@@ -64,7 +167,8 @@ def _check(scheme: Scheme) -> None:
 # ---------------------------------------------------------------------------
 
 
-def admittance_matrix(elements: list, index: dict[int, int]) -> np.ndarray:
+def admittance_matrix(elements: Sequence[Line | Transformer | Shunt],
+                      index: dict[int, int]) -> ComplexArray:
     """Матрица узловых проводимостей Y из вкладов ветвей и шунтов.
 
     Y создаётся один раз (нули); вклад каждого элемента — маленькая матрица
@@ -72,7 +176,7 @@ def admittance_matrix(elements: list, index: dict[int, int]) -> np.ndarray:
     Элементы ничего не меняют; меняется только Y, созданная здесь же.
     """
     n = len(index)
-    Y = np.zeros((n, n), dtype=complex)
+    Y = np.zeros((n, n), dtype=np.complex128)
     for element in elements:
         nodes, Y_k = element.admittance()
         rows = [index[node] for node in nodes]
@@ -80,15 +184,16 @@ def admittance_matrix(elements: list, index: dict[int, int]) -> np.ndarray:
     return Y
 
 
-def node_vector(contributions: list[tuple[int, complex]], index: dict[int, int]) -> np.ndarray:
+def node_vector(contributions: Sequence[tuple[int, complex]], index: dict[int, int]) -> ComplexArray:
     """Вектор по узлам из пар (узел, значение); значения одного узла складываются."""
-    vector = np.zeros(len(index), dtype=complex)
+    vector = np.zeros(len(index), dtype=np.complex128)
     for node, value in contributions:
         vector[index[node]] += value
     return vector
 
 
-def build_model(scheme: Scheme, fixed_q: dict | None = None, verbose: bool = False) -> dict:
+def build_model(scheme: Scheme, fixed_q: dict[int, float] | None = None,
+                verbose: bool = False) -> Model:
     """Сформировать Y, S(U), dS/dU, U0, списки PV- и PQ-узлов.
 
     fixed_q — {узел: Q} для генераторов, вышедших на предел по Q (считаются PQ).
@@ -97,9 +202,9 @@ def build_model(scheme: Scheme, fixed_q: dict | None = None, verbose: bool = Fal
     fixed_q = fixed_q or {}
     _check(scheme)
 
-    def say(*text):
+    def say(text: str) -> None:
         if verbose:
-            print(*text)
+            print(text)
 
     # --- отключения: только включённые элементы и узлы, связанные с базисным ---
     full = scheme
@@ -139,40 +244,23 @@ def build_model(scheme: Scheme, fixed_q: dict | None = None, verbose: bool = Fal
 
     # --- коэффициенты СХН по узлам (без нагрузки — P, Q не зависят от U) ---
     characteristic = {load.node: load.characteristic for load in scheme.loads}
-    coef_P = np.array([characteristic.get(node, CONSTANT_POWER).P for node in nodes], dtype=float)
-    coef_Q = np.array([characteristic.get(node, CONSTANT_POWER).Q for node in nodes], dtype=float)
+    coef_P = np.array([characteristic.get(node, CONSTANT_POWER).P for node in nodes], dtype=np.float64)
+    coef_Q = np.array([characteristic.get(node, CONSTANT_POWER).Q for node in nodes], dtype=np.float64)
 
     # --- типы узлов и начальное приближение («плоский старт») ---
     base = index[scheme.base]
     pv = [index[g.node] for g in scheme.generators if g.node not in fixed_q]
     pq = [i for i in range(n) if i != base and i not in pv]
-    U_nom = np.array([node.U_nom for node in scheme.nodes], dtype=float)
+    U_nom = np.array([node.U_nom for node in scheme.nodes], dtype=np.float64)
     U_set = {index[g.node]: g.U_set for g in scheme.generators if g.node not in fixed_q}
     U_base = scheme.U_base * np.exp(1j * np.deg2rad(scheme.delta_base))
-    U0 = np.array([U_base if i == base else U_set.get(i, U_nom[i]) for i in range(n)], dtype=complex)
+    U0 = np.array([U_base if i == base else U_set.get(i, U_nom[i]) for i in range(n)],
+                  dtype=np.complex128)
 
-    def load(U_abs):
-        """Нагрузка узлов при модулях напряжений U_abs с учётом СХН, МВА."""
-        u = U_abs / U_nom
-        P_load = S_load_nom.real * (coef_P[:, 0] + coef_P[:, 1] * u + coef_P[:, 2] * u ** 2)
-        Q_load = S_load_nom.imag * (coef_Q[:, 0] + coef_Q[:, 1] * u + coef_Q[:, 2] * u ** 2)
-        return P_load + 1j * Q_load
-
-    def S(U_abs):
-        """Задающие мощности: S = Sг − Sн(U), МВА."""
-        return S_gen - load(U_abs)
-
-    def dS_dU(U_abs):
-        """Производная задающей мощности по |U| (из-за СХН) — для матрицы Якоби."""
-        u = U_abs / U_nom
-        dP = S_load_nom.real * (coef_P[:, 1] + 2 * coef_P[:, 2] * u)
-        dQ = S_load_nom.imag * (coef_Q[:, 1] + 2 * coef_Q[:, 2] * u)
-        return -(dP + 1j * dQ) / U_nom
-
-    return {"scheme": scheme, "full_scheme": full, "off_nodes": off_nodes, "nodes": nodes, "index": index, "branches": scheme.branches,
-            "Y": Y, "U_nom": U_nom, "S_gen": S_gen, "S_load_nom": S_load_nom,
-            "load": load, "S": S, "dS_dU": dS_dU, "U0": U0,
-            "base": base, "pv": pv, "pq": pq, "fixed_q": dict(fixed_q)}
+    return Model(scheme=scheme, full_scheme=full, off_nodes=off_nodes, nodes=nodes,
+                 index=index, Y=Y, U_nom=U_nom, S_gen=S_gen, S_load_nom=S_load_nom,
+                 coef_P=coef_P, coef_Q=coef_Q, U0=U0, base=base, pv=pv, pq=pq,
+                 fixed_q=dict(fixed_q))
 
 
 # ---------------------------------------------------------------------------
@@ -180,26 +268,27 @@ def build_model(scheme: Scheme, fixed_q: dict | None = None, verbose: bool = Fal
 # ---------------------------------------------------------------------------
 
 
-def run_method(model: dict, method: str = "newton", tol: float = core.EPS,
-               U0=None, **options) -> dict:
+def run_method(model: Model, method: Method = "newton", tol: float = core.EPS,
+               U0: ComplexArray | None = None, **options: Any) -> Result:
     """Один метод ядра на матрицах модели (без учёта пределов Q)."""
     if method == "gradient":
-        options.setdefault("U_nom", model["U_nom"])
-    U, converged, iterations, history = core.METHODS[method](
-        model["Y"], model["S"], model["U0"] if U0 is None else U0, model["pv"], model["pq"],
-        tol=tol, dS_dU=model["dS_dU"], **options)
-    return {"model": model, "U": U, "converged": converged, "iterations": iterations,
-            "history": history, "method": METHOD_NAMES.get(method, method), "q_limited": []}
+        options.setdefault("U_nom", model.U_nom)
+    solution = core.METHODS[method](
+        model.Y, model.S, model.U0 if U0 is None else U0, model.pv, model.pq,
+        tol=tol, dS_dU=model.dS_dU, **options)
+    return Result(model=model, U=solution.U, converged=solution.converged,
+                  iterations=solution.iterations, history=solution.history, method=method)
 
 
-def generator_Q(result: dict) -> np.ndarray:
+def generator_Q(result: Result) -> FloatArray:
     """Реактивная генерация узлов: инъекция в сеть + нагрузка, Мвар."""
-    model, U = result["model"], result["U"]
-    return (core.node_powers(model["Y"], U) + model["load"](np.abs(U))).imag
+    model, U = result.model, result.U
+    return (core.node_powers(model.Y, U) + model.load(np.abs(U))).imag
 
 
-def solve(scheme: Scheme, method: str = "newton", tol: float = core.EPS, q_limits: bool = True,
-          U0=None, max_switches: int = 20, U_tol: float = 1e-4, **options) -> dict:
+def solve(scheme: Scheme, method: Method = "newton", tol: float = core.EPS,
+          q_limits: bool = True, U0: ComplexArray | None = None, max_switches: int = 20,
+          U_tol: float = 1e-4, **options: Any) -> Result:
     """Расчёт режима с учётом пределов Q генераторов (АРВ).
 
     PV → PQ: генератор держит Uзад, пока Qmin ≤ Q ≤ Qmax. Если предел нарушен,
@@ -208,19 +297,19 @@ def solve(scheme: Scheme, method: str = "newton", tol: float = core.EPS, q_limit
     держать Uзад с меньшей Q); на Qmin — если U < Uзад.
     После каждого переключения режим пересчитывается от найденных напряжений,
     пока типы узлов не перестанут меняться (не больше max_switches раз;
-    если не устоялись — result["converged"] = False).
+    если не устоялись — converged = False).
     U_tol — допуск сравнения U с Uзад, кВ.
     """
-    fixed_q: dict = {}
+    fixed_q: dict[int, float] = {}
     result = run_method(build_model(scheme), method, tol, U0, **options)
     settled = True
-    for _ in range(max_switches + 1):
-        if not (q_limits and result["converged"]):
+    for switch in range(max_switches + 1):
+        if not (q_limits and result.converged):
             break
-        model, Q, U = result["model"], generator_Q(result), np.abs(result["U"])
+        model, Q, U = result.model, generator_Q(result), np.abs(result.U)
         new_fixed = dict(fixed_q)
-        for g in model["scheme"].generators:
-            i = model["index"][g.node]
+        for g in model.scheme.generators:
+            i = model.index[g.node]
             if g.node not in fixed_q:                       # PV: проверить пределы Q
                 if Q[i] > g.Q_max + 1e-6:
                     new_fixed[g.node] = g.Q_max
@@ -232,18 +321,17 @@ def solve(scheme: Scheme, method: str = "newton", tol: float = core.EPS, q_limit
                 del new_fixed[g.node]                       # PQ на Qmin → обратно в PV
         if new_fixed == fixed_q:
             break
-        if _ == max_switches:
+        if switch == max_switches:
             settled = False
             break
         fixed_q = new_fixed
         model = build_model(scheme, fixed_q)
         # старт — найденный режим; у PV-узлов модуль U = Uзад (в ядре он не меняется)
-        start = result["U"].copy()
-        start[model["pv"]] = model["U0"][model["pv"]].real * np.exp(1j * np.angle(start[model["pv"]]))
+        angles = np.angle(result.U)
+        start = np.array([model.U0[i].real * np.exp(1j * angles[i]) if i in model.pv else result.U[i]
+                          for i in range(len(model.nodes))], dtype=np.complex128)
         result = run_method(model, method, tol, start, **options)
-    result["converged"] = result["converged"] and settled
-    result["q_limited"] = sorted(fixed_q)
-    return result
+    return replace(result, converged=result.converged and settled, q_limited=sorted(fixed_q))
 
 
 # ---------------------------------------------------------------------------
@@ -251,16 +339,13 @@ def solve(scheme: Scheme, method: str = "newton", tol: float = core.EPS, q_limit
 # ---------------------------------------------------------------------------
 
 
-def branch_flows(result: dict) -> list[dict]:
-    """Токи и мощности по концам ветвей (каждая ветвь считает свои токи сама):
-    Ii, Sij — ток и мощность, втекающие в ветвь из узла начала i;
-    Ij, Sji — то же из узла конца j. Потери: Sij + Sji. Токи — в кА·√3 (U в кВ)."""
-    model, U = result["model"], result["U"]
+def branch_flows(result: Result) -> list[BranchFlow]:
+    """Токи и мощности по концам ветвей (каждая ветвь считает свои токи сама)."""
+    model, U = result.model, result.U
     flows = []
-    for branch in model["branches"]:
-        Ui, Uj = U[model["index"][branch.start]], U[model["index"][branch.end]]
+    for branch in model.branches:
+        Ui, Uj = complex(U[model.index[branch.start]]), complex(U[model.index[branch.end]])
         Ii, Ij = branch.currents(Ui, Uj)
-        flows.append({"branch": branch, "name": branch.name, "kind": branch.kind,
-                      "start": branch.start, "end": branch.end, "kt": branch.kt,
-                      "Ii": Ii, "Ij": Ij, "Sij": Ui * np.conj(Ii), "Sji": Uj * np.conj(Ij)})
+        flows.append(BranchFlow(branch=branch, Ii=Ii, Ij=Ij,
+                                Sij=Ui * Ii.conjugate(), Sji=Uj * Ij.conjugate()))
     return flows
