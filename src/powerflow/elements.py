@@ -222,11 +222,26 @@ class Scheme:
     rastr: dict | None = None   # результаты RastrWin3 для сравнения
 
     def add(self, *elements) -> Scheme:
+        """Добавить элементы. В узле может быть не больше одного генератора
+        и одной нагрузки; номера узлов не повторяются."""
         for element in elements:
             if type(element) not in _LISTS:
                 raise TypeError(f"Неизвестный элемент схемы: {element!r}")
             getattr(self, _LISTS[type(element)]).append(element)
+            self.check_unique()
         return self
+
+    def check_unique(self) -> None:
+        """Один узел — один номер, не больше одного генератора и одной нагрузки."""
+        for numbers, message in (
+                ([n.number for n in self.nodes], "Узлы {} заданы больше одного раза"),
+                ([g.node for g in self.generators],
+                 "В узлах {} задано несколько генераторов — в узле может быть только один генератор"),
+                ([load.node for load in self.loads],
+                 "В узлах {} задано несколько нагрузок — в узле может быть только одна нагрузка")):
+            repeated = sorted({number for number in numbers if numbers.count(number) > 1})
+            if repeated:
+                raise ValueError(message.format(repeated))
 
     @property
     def branches(self) -> list[Line | Transformer]:

@@ -43,7 +43,8 @@ __all__ = [
 
 
 def _check(scheme: Scheme) -> None:
-    """Все элементы ссылаются на существующие узлы схемы."""
+    """Элементы ссылаются на существующие узлы; в узле не больше одного генератора и одной нагрузки."""
+    scheme.check_unique()
     numbers = {node.number for node in scheme.nodes}
     if scheme.base not in numbers:
         raise ValueError(f"Базисного узла {scheme.base} нет в схеме")
