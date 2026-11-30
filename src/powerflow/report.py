@@ -122,7 +122,7 @@ def rastr_element_table(model: dict) -> pd.DataFrame | None:
             values = rastr["branches"].get((branch.start, branch.end))
             if values is None:
                 continue
-            rows[branch.name] = (values[4], complex(values[0], values[1]), U_rastr[branch.start])
+            rows[branch.name] = (values[2], complex(values[0], values[1]), U_rastr[branch.start])
         if kind == "Линия":   # нагрузки — между линиями и трансформаторами
             U_abs = np.array([U_rastr[node] for node in model["nodes"]])
             S_load = model["load"](U_abs)
@@ -204,30 +204,6 @@ def node_comparison(results: dict[str, dict]) -> pd.DataFrame | None:
         blocks[label] = pd.DataFrame({"U, кВ": U_abs, "δ, град": delta, "ΔU, кВ": U_abs - U_rastr,
                                       "Δδ, град": delta - delta_rastr}, index=index)
     return pd.concat(blocks, axis=1)
-
-
-def flow_comparison(result: dict) -> pd.DataFrame | None:
-    """Перетоки и токи ветвей: расчёт, RastrWin3, разность."""
-    rastr = result["model"]["scheme"].rastr
-    if not rastr:
-        return None
-    calculated = branch_table(result)
-    columns = ["Pнач, МВт", "Qнач, Мвар", "Pкон, МВт", "Qкон, Мвар", "Iнач, А", "Iкон, А"]
-    table = {}
-    for branch in result["model"]["branches"]:
-        values = rastr["branches"].get((branch.start, branch.end))
-        if values is None:
-            continue
-        row = {}
-        for column, rastr_value in zip(columns, values):
-            value = calculated.loc[branch.name, column]
-            row[(column, "расчёт")], row[(column, "RastrWin")], row[(column, "Δ")] = (
-                value, rastr_value, value - rastr_value)
-        table[branch.name] = row
-    frame = pd.DataFrame.from_dict(table, orient="index")
-    frame.columns = pd.MultiIndex.from_tuples(frame.columns)
-    frame.index.name = "Ветвь"
-    return frame
 
 
 def base_and_generators(result: dict) -> pd.DataFrame:

@@ -47,11 +47,10 @@ for group in (scheme.nodes, scheme.generators, scheme.loads, scheme.shunts,
 # --- 2. Матрица узловых проводимостей Y (п. 4) -------------------------------
 header("2. Формирование Y и S: Y = 0, S = 0, затем каждый элемент добавляет свой вклад")
 model = pf.build_model(scheme, verbose=True)
-Y_table = pd.DataFrame(model["Y"], index=model["nodes"], columns=model["nodes"])
-print("\nG = Re Y:")
-print(Y_table.apply(np.real))
-print("\nB = Im Y:")
-print(Y_table.apply(np.imag))
+Y_table = pd.DataFrame(model["Y"], index=model["nodes"], columns=model["nodes"]).map(
+    lambda y: f"{y.real:.4f}{y.imag:+.4f}j" if y != 0 else "0")
+print("\nY = G + jB, См:")
+print(Y_table)
 
 # --- 3. Вектор задающих мощностей S ------------------------------------------
 header("3. Вектор задающих мощностей S = (Pг − Pн) + j(Qг − Qн), МВА (при Uном)")
@@ -105,7 +104,7 @@ header("9. Таблица 1 — сравнение методов и RastrWin3")
 table1 = report.table1(results)
 print(table1)
 excel_sheets = {
-    "Матрица Y (G)": Y_table.apply(np.real), "Матрица Y (B)": Y_table.apply(np.imag),
+    "Матрица Y": Y_table,
     "Узлы": node_table, "Ветви": branch_table, "БУ и генераторы": base_table,
     "Баланс": balance, "Таблица 1": table1,
     "Итерации": pd.DataFrame({label: pd.Series(r["history"]) for label, r in results.items()}),
@@ -123,12 +122,8 @@ if scheme.rastr:
     header("8. Напряжения узлов: расчёт и RastrWin3")
     nodes_vs_rastr = report.node_comparison(results)
     print(nodes_vs_rastr)
-    header("8. Перетоки и токи (метод Ньютона): расчёт и RastrWin3")
-    flows_vs_rastr = report.flow_comparison(newton)
-    print(flows_vs_rastr)
     excel_sheets |= {"Разности с Rastr": deviations, "Разности с Rastr, %": deviations_percent,
-                     "Точность": accuracy, "Узлы vs Rastr": nodes_vs_rastr,
-                     "Перетоки vs Rastr": flows_vs_rastr}
+                     "Точность": accuracy, "Узлы vs Rastr": nodes_vs_rastr}
 
 excel_file = RESULTS_DIR / "results.xlsx"
 with pd.ExcelWriter(excel_file) as writer:
