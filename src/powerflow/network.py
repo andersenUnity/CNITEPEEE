@@ -21,7 +21,7 @@ MICRO = 1e-6
 SQRT3 = np.sqrt(3)
 
 METHOD_NAMES = {"newton": "Метод Ньютона", "seidel": "Метод Зейделя",
-                "levenberg_marquardt": "Метод Левенберга–Марквардта"}
+                "modified_newton": "Модифицированный метод Ньютона"}
 
 
 def branch_label(kind: str, start: int, end: int, n: int | None) -> str:

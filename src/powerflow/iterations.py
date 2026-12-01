@@ -1,4 +1,4 @@
-"""Итерационные решатели УУР: Ньютон, Зейделя, Левенберг–Марквардт.
+"""Итерационные решатели УУР: Ньютон, Зейделя, модифицированный Ньютон.
 
 Входные величины:
     admittance        — узловая матрица проводимостей, См;
@@ -141,49 +141,40 @@ def seidel(Y: Array, S: Specified, U0: Array, pv, pq, tol: float = EPS,
     return U, False, iteration, error_trace
 
 
-def levenberg_marquardt(Y: Array, S: Specified, U0: Array, pv, pq, tol: float = EPS,
-                        max_iter: int = 100, dS_dU: Callable[[Array], Array] | None = None,
-                        damping: float = 1e-3, damping_factor: float = 10.0):
-    """Левенберг–Марквардт: минимизируем сумму квадратов невязок."""
+def modified_newton(Y: Array, S: Specified, U0: Array, pv, pq, tol: float = EPS,
+                    max_iter: int = 50, dS_dU: Callable[[Array], Array] | None = None):
+    """Модифицированный метод Ньютона: J(x₀)·Δx = −f(x_k).
+
+    Обратная матрица J(x₀)⁻¹ вычисляется один раз; на итерации остаётся
+    только невязка f и умножение J⁻¹·f.
+    """
     S = as_power_function(S)
     pv, pq = as_index_arrays(pv, pq)
     angle_idx = np.concatenate([pv, pq])
     delta, U_abs = split_voltage_state(U0)
     error_trace = []
-    U = U_abs * np.exp(1j * delta)
-    f = power_mismatch(Y, U, U_abs, S, angle_idx, pq)
-    Phi = 0.5 * f @ f
+    jacobian_inverse = None
     for iteration in range(max_iter + 1):
+        U = U_abs * np.exp(1j * delta)
+        f = power_mismatch(Y, U, U_abs, S, angle_idx, pq)
         err = float(np.max(np.abs(f), initial=0.0))
         error_trace.append(err)
         if err < tol:
             return U, True, iteration, error_trace
-        if iteration == max_iter:
+        if iteration == max_iter or not err < DIVERGENCE_LIMIT:
             break
-        J = jacobian(Y, U, U_abs, angle_idx, pq, dS_dU)
-        JtJ, g = J.T @ J, J.T @ f
-        D = np.diag(np.diag(JtJ))
-        accepted = False
-        for _ in range(50):
-            dx = np.linalg.solve(JtJ + damping * D, -g)
-            d2, U2 = delta.copy(), U_abs.copy()
-            update_state(d2, U2, dx, angle_idx, pq)
-            U2c = U2 * np.exp(1j * d2)
-            f2 = power_mismatch(Y, U2c, U2, S, angle_idx, pq)
-            Phi2 = 0.5 * f2 @ f2
-            if Phi2 < Phi:
-                delta, U_abs, U, f, Phi = d2, U2, U2c, f2, Phi2
-                damping /= damping_factor
-                accepted = True
+        if jacobian_inverse is None:
+            try:
+                jacobian_inverse = np.linalg.inv(
+                    jacobian(Y, U, U_abs, angle_idx, pq, dS_dU))
+            except np.linalg.LinAlgError:
                 break
-            damping *= damping_factor
-        if not accepted:
-            break
-    return U, False, iteration, error_trace
+        update_state(delta, U_abs, -jacobian_inverse @ f, angle_idx, pq)
+    return U_abs * np.exp(1j * delta), False, iteration, error_trace
 
 
 SOLVERS = {
     "newton": newton,
     "seidel": seidel,
-    "levenberg_marquardt": levenberg_marquardt,
+    "modified_newton": modified_newton,
 }
